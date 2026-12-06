@@ -86,9 +86,9 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "vscode-languageclient": "^10.1.2",
+    "vscode-languageclient": "^12.0.0",
     "vscode-oniguruma": "^2.0.1",
-    "vscode-textmate": "^9.3.2"
+    "vscode-textmate": "^9.4.0"
   },
   "overrides": {
     "minimatch": "^11.0.9"
