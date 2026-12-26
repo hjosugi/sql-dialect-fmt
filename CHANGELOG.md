@@ -9,6 +9,8 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ## [Unreleased]
 
+## [1.29.2-alpha.2] - 2026-12-26
+
 ## [1.29.2-alpha.1] - 2026-12-26
 
 ### Fixed
