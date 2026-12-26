@@ -69,10 +69,8 @@ jobs:
         env:
           AUTO_VSCODE: ${{ vars.VSCODE_MARKETPLACE_AUTO_PUBLISH || 'false' }}
         run: |
+          # Alpha build: never publish to the Marketplace.
           vscode=false
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$AUTO_VSCODE" = "true" ]; then
-            vscode=true
-          fi
           echo "vscode=$vscode" >> "$GITHUB_OUTPUT"
       - name: Validate VS Code Marketplace credentials
         if: ${{ steps.publish.outputs.vscode == 'true' }}
@@ -105,6 +103,7 @@ jobs:
               --repo "${{ github.repository }}" \
               --target "${{ github.sha }}" \
               --title "$v" \
+              --prerelease --latest=false \
               --generate-notes \
               "sql-dialect-fmt-$v-x86_64-unknown-linux-gnu.tar.gz" \
               "sql-dialect-fmt-$v-x86_64-unknown-linux-gnu.tar.gz.sha256" \
@@ -142,6 +141,7 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           # `value=` feeds the resolved version in, so the semver tags are
           # identical on a dispatch, where github.ref is a branch rather than the
           # tag. The v-prefixed tag comes from the ref on a push and from the
@@ -211,7 +211,7 @@ jobs:
     name: Publish crates.io
     needs: release
     runs-on: ubuntu-latest
-    if: ${{ (github.event_name == 'push' && vars.CRATES_IO_AUTO_PUBLISH == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish_crates) }}
+    if: false # alpha build: never publish to crates.io
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
