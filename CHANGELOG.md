@@ -9,6 +9,11 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- The parser no longer trips a debug assertion when its lookahead budget runs out just before a `;`
+  (found by the `parser_lossless` fuzz target).
+
 ## [1.29.1] - 2026-10-24
 
 - Update the reviewed dependencies and retain the recorded security compatibility fixes.

@@ -174,6 +174,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether the current token is `kind`, without spending fuel.
+    fn current_is(&self, kind: SyntaxKind) -> bool {
+        !self.at_eof()
+            && if kind.is_keyword() {
+                self.input.kind(self.pos) == SyntaxKind::IDENT
+                    && self.keyword_kind(self.input.text(self.pos)) == Some(kind)
+            } else {
+                self.input.kind(self.pos) == kind
+            }
+    }
+
     // ---- consumption ----
 
     fn advance(&mut self, kind: SyntaxKind) {
@@ -204,7 +215,8 @@ impl<'a> Parser<'a> {
 
     /// Consume the current token, asserting it is `kind` (used after an `at` check).
     pub(crate) fn bump(&mut self, kind: SyntaxKind) {
-        debug_assert!(self.at(kind), "bump({kind:?}) but not at it");
+        // Not `at`: it spends fuel, so it can fail here even though the caller's `at` passed.
+        debug_assert!(self.current_is(kind), "bump({kind:?}) but not at it");
         self.advance(kind);
     }
 

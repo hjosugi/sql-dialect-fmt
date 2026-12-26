@@ -137,3 +137,16 @@ fn malformed_inputs_recover_losslessly() {
         recovers(sql);
     }
 }
+
+/// Found by the `parser_lossless` fuzzer: fuel ran out between `at(SEMICOLON)` and `bump`.
+#[test]
+fn fuel_running_out_before_a_statement_separator_does_not_panic() {
+    let source = "[[[[[[WUUUUUU\u{5}[[[[\u{1b}[[[il[[[,[[[\u{16}[[[[[[[[[[[[[[[[[||\u{0}do;;;\u{0}\u{0}\u{0}f$|";
+    for dialect in [
+        sql_dialect_fmt_syntax::Dialect::Snowflake,
+        sql_dialect_fmt_syntax::Dialect::Databricks,
+    ] {
+        let parse = sql_dialect_fmt_parser::parse_with_dialect(source, dialect);
+        assert_eq!(parse.syntax().to_string(), source);
+    }
+}
