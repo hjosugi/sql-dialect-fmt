@@ -12,16 +12,19 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use lsp_server::{Connection, ExtractError, Message, Notification, Request, RequestId, Response};
+use lsp_server::{
+    Connection, ErrorCode, ExtractError, Message, Notification, Request, RequestId, Response,
+};
 use lsp_types::notification::{
-    DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
+    DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Exit,
     Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
     HoverRequest, OnTypeFormatting, RangeFormatting, Request as _, SemanticTokensFullDeltaRequest,
-    SemanticTokensFullRequest, SemanticTokensRangeRequest,
+    SemanticTokensFullRequest, SemanticTokensRangeRequest, Shutdown,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
@@ -655,8 +658,8 @@ fn main_loop(
     for message in &connection.receiver {
         match message {
             Message::Request(request) => {
-                if connection.handle_shutdown(&request)? {
-                    return Ok(());
+                if request.method == Shutdown::METHOD {
+                    return shut_down(&connection, request.id);
                 }
                 let response = handle_request(request, &docs, state);
                 connection.sender.send(Message::Response(response))?;
@@ -668,6 +671,31 @@ fn main_loop(
         }
     }
     Ok(())
+}
+
+/// Acknowledge `shutdown` and wait for `exit`.
+///
+/// Unlike [`Connection::handle_shutdown`], tolerate what clients still send in between: cancelling
+/// the requests in flight there must not turn a clean stop into a failed exit status.
+fn shut_down(connection: &Connection, id: RequestId) -> Result<(), Box<dyn Error + Sync + Send>> {
+    connection
+        .sender
+        .send(Message::Response(Response::new_ok(id, ())))?;
+    loop {
+        match connection.receiver.recv_timeout(Duration::from_secs(30))? {
+            Message::Notification(notification) if notification.method == Exit::METHOD => {
+                return Ok(());
+            }
+            Message::Request(request) => {
+                connection.sender.send(Message::Response(Response::new_err(
+                    request.id,
+                    ErrorCode::InvalidRequest as i32,
+                    "the server is shutting down".to_owned(),
+                )))?;
+            }
+            Message::Notification(_) | Message::Response(_) => {}
+        }
+    }
 }
 
 fn handle_request(request: Request, docs: &Docs, state: &mut ServerState) -> Response {

@@ -680,3 +680,16 @@ fn explicit_indent_width_wins_when_editor_indentation_is_disabled() {
 
     server.shutdown();
 }
+
+#[test]
+fn messages_between_shutdown_and_exit_do_not_fail_the_server() {
+    let (mut server, _) = Server::start(json!({}), json!({}));
+    assert_eq!(server.request("shutdown", Value::Null), Value::Null);
+    // Clients cancel whatever is still in flight while they tear down.
+    server.notify("$/cancelRequest", json!({ "id": 1 }));
+    let error = server.request_err("textDocument/hover", json!({}));
+    assert_eq!(error["code"], -32600, "{error}");
+    server.notify("exit", json!(null));
+    let status = server.child.wait().expect("server exit");
+    assert!(status.success(), "server exited with {status}");
+}
