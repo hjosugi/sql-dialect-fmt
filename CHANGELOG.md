@@ -13,6 +13,11 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 - The parser no longer trips a debug assertion when its lookahead budget runs out just before a `;`
   (found by the `parser_lossless` fuzz target).
+- The VS Code extension's language server mode (`sqlDialectFmt.lsp.enabled`) starts again. With
+  vscode-languageclient 10 and later it failed on startup, because the extension handed the client a
+  plain output channel, and silently fell back to the bundled WebAssembly formatter. The extension
+  now bundles vscode-languageclient 12.0.0 with a patched minimatch 11, so the compatibility shim
+  is gone.
 
 ## [1.29.1] - 2026-10-24
 

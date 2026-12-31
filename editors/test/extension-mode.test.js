@@ -33,7 +33,9 @@ function harness() {
   }
 
   class LanguageClient {
-    constructor() {
+    constructor(_id, _name, _serverOptions, clientOptions) {
+      // The real client throws on its first log line when handed a plain output channel.
+      assert.equal(typeof clientOptions.outputChannel.info, "function", "not a log output channel");
       this.started = false;
       this.disposed = false;
       this.stopped = false;
@@ -76,8 +78,9 @@ function harness() {
       },
     },
     window: {
-      createOutputChannel() {
-        return { appendLine: (message) => logs.push(message), dispose() {} };
+      createOutputChannel(_name, options) {
+        const channel = { appendLine: (message) => logs.push(message), dispose() {} };
+        return options?.log ? Object.assign(channel, { info() {}, warn() {}, error() {} }) : channel;
       },
       showErrorMessage(message) {
         throw new Error(`unexpected VS Code error: ${message}`);
@@ -137,15 +140,11 @@ async function waitFor(predicate, message) {
 test("extension serializes Wasm/LSP transitions and falls back after startup failure", async () => {
   const mock = harness();
   const originalLoad = Module._load;
-  let shimLoadedBeforeClient = false;
   Module._load = function load(request, parent, isMain) {
     if (request === "vscode") {
       return mock.vscode;
     }
     if (request === "vscode-languageclient/node") {
-      // The real client calls Minimatch#makeRe(); on minimatch 11 only the shim provides it.
-      const { Minimatch } = originalLoad.call(this, "minimatch", parent, isMain);
-      shimLoadedBeforeClient = typeof Minimatch.prototype.makeRe === "function";
       return mock.languageclient;
     }
     return originalLoad.call(this, request, parent, isMain);
@@ -175,7 +174,6 @@ test("extension serializes Wasm/LSP transitions and falls back after startup fai
       () => mock.clients.length === 1 && mock.clients[0].started,
       "language client did not start",
     );
-    assert.ok(shimLoadedBeforeClient, "the minimatch shim was not loaded before the client");
     assert.equal(mock.documentProviders.length, 0);
     assert.equal(mock.rangeProviders.length, 0);
 

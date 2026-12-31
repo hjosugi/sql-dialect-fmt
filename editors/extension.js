@@ -61,7 +61,8 @@ let wasmProviderRegistrations = [];
 let modeTransition = Promise.resolve();
 
 function activate(context) {
-  outputChannel = vscode.window.createOutputChannel("sql-dialect-fmt");
+  // vscode-languageclient logs through `info`/`warn`/`error`, which only a log channel has.
+  outputChannel = vscode.window.createOutputChannel("sql-dialect-fmt", { log: true });
   context.subscriptions.push(
     outputChannel,
     new vscode.Disposable(disposeWasmProviders),
@@ -149,8 +150,6 @@ async function startLspClient(context, command) {
   let languageclient;
   try {
     // Lazy so a source checkout without `npm install` still provides the WebAssembly formatter.
-    // The shim goes first: it restores the minimatch method the client still calls.
-    require("./src/minimatch-compat");
     languageclient = require("vscode-languageclient/node");
   } catch (error) {
     log(
