@@ -9,6 +9,8 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ## [Unreleased]
 
+## [1.29.2] - 2026-12-31
+
 ### Fixed
 
 - The parser no longer trips a debug assertion when its lookahead budget runs out just before a `;`
