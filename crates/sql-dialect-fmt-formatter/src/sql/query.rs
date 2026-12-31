@@ -11,7 +11,7 @@ use crate::doc::{
 use crate::{CommaStyle, SelectItemLayout};
 
 use super::expr::{hard_item_sep, has_trailing_comma, item_sep};
-use super::{trimmed_text, Lowerer};
+use super::Lowerer;
 
 impl Lowerer {
     /// Lower a `SELECT_STMT`: a `SELECT <list>` header group followed by one clause per line.
@@ -184,7 +184,7 @@ impl Lowerer {
             } else if let Some(node) = child.as_node() {
                 // `node.text()` can carry the leading inter-token space on a reparse; trim it so the
                 // single explicit space stays idempotent.
-                parts.push(concat(vec![space(), trimmed_text(node)]));
+                parts.push(concat(vec![space(), self.verbatim_node(node)]));
                 self.resume_after(R_PAREN);
             }
         }
@@ -329,6 +329,7 @@ impl Lowerer {
     fn lower_with_clause(&mut self, node: &SyntaxNode) -> Doc {
         let mut head = Vec::new(); // `WITH` and an optional `RECURSIVE`
         let mut ctes = Vec::new();
+        let mut head_commented = false;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
                 if token.kind().is_trivia() || token.kind() == COMMA {
@@ -336,6 +337,7 @@ impl Lowerer {
                 }
                 if ctes.is_empty() {
                     head.push(self.token(token));
+                    head_commented |= self.line_comment_pending;
                 }
             } else if let Some(node) = child.as_node() {
                 self.reset();
@@ -344,7 +346,8 @@ impl Lowerer {
         }
         concat(vec![
             concat(head),
-            space(),
+            // A `--` comment after `WITH` ends its line.
+            if head_commented { hard_line() } else { space() },
             join(hard_item_sep(self.ctx.comma_style), ctes),
         ])
     }

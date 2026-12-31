@@ -18,7 +18,9 @@ impl Lowerer {
             parts.push(hard_line());
             self.reset();
             parts.push(self.lower_node(&stmt));
-            parts.push(text(";"));
+            if super::terminates(&stmt, true) {
+                parts.push(text(";"));
+            }
         }
         indent(concat(parts))
     }

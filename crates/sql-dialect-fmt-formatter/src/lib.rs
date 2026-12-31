@@ -34,6 +34,8 @@ pub use sql_dialect_fmt_lexer::{ParamTypes, PlaceholderMatcher};
 
 /// Custom placeholder matchers threaded through one format call (see [`PlaceholderMatcher`]).
 pub type Placeholders<'a> = &'a [&'a dyn PlaceholderMatcher];
+use std::ops::Range;
+
 use sql_dialect_fmt_parser::ParseError;
 pub use sql_dialect_fmt_syntax::Dialect;
 
@@ -438,7 +440,51 @@ pub fn format_with_diagnostics_and_placeholders(
         }
         return result;
     }
-    format_plain_with_diagnostics(source, options, 0, placeholders)
+    format_plain_with_diagnostics(source, options, 0, placeholders, true)
+}
+
+/// Format `source[range]` on its own, as part of `source`: nothing is terminated that the whole
+/// document would leave open.
+fn format_fragment(source: &str, range: Range<usize>, options: &FormatOptions) -> Option<String> {
+    if let Some(regions) = directive_regions(source) {
+        if regions
+            .iter()
+            .any(|region| !region.enabled && region.start < range.end && range.start < region.end)
+        {
+            return None;
+        }
+    }
+    let terminate_last = terminable_from(source, options, &[]) <= range.end;
+    let mut options = *options;
+    if options.line_ending == LineEnding::Auto && source.contains("\r\n") {
+        options.line_ending = LineEnding::Crlf;
+    }
+    let block = source.get(range)?;
+    Some(format_plain_with_diagnostics(block, &options, 0, &[], terminate_last).formatted)
+}
+
+/// From which offset on a `;` may be written although the source has none there: where only
+/// comments follow. Never, in a Jinja / dbt template.
+fn terminable_from(source: &str, options: &FormatOptions, placeholders: Placeholders<'_>) -> usize {
+    let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
+        source,
+        sql_dialect_fmt_lexer::LexOptions::default()
+            .with_dialect(options.dialect)
+            .with_param_types(options.param_types)
+            .with_custom_placeholders(placeholders),
+    );
+    let mut offset = 0;
+    let mut after_code = 0;
+    for token in &lexed.tokens {
+        if sql::is_template_token(token.kind, token.text) {
+            return usize::MAX;
+        }
+        offset += token.text.len();
+        if !token.kind.is_trivia() {
+            after_code = offset;
+        }
+    }
+    after_code
 }
 
 fn format_plain_with_diagnostics(
@@ -446,6 +492,7 @@ fn format_plain_with_diagnostics(
     options: &FormatOptions,
     base_offset: usize,
     placeholders: Placeholders<'_>,
+    terminate_last: bool,
 ) -> FormatResult {
     let ctx = options.ctx();
     let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
@@ -480,9 +527,9 @@ fn format_plain_with_diagnostics(
                 parse_errors,
             };
         };
-        sql::lower_source_with_prepared(&root, ctx, prepared)
+        sql::lower_source_with_prepared(&root, ctx, prepared, terminate_last)
     } else {
-        sql::lower_source(&root, ctx)
+        sql::lower_source(&root, ctx, terminate_last)
     };
     let printed = print(&doc, &options.print_options());
     let formatted = output::finalize_candidate(
@@ -513,10 +560,17 @@ fn format_directive_regions(
     let regions = directive_regions(source)?;
     let mut formatted = String::new();
     let mut parse_errors = Vec::new();
+    let terminable = terminable_from(source, options, placeholders);
     for region in regions {
         let text = &source[region.start..region.end];
         if region.enabled {
-            let result = format_plain_with_diagnostics(text, options, region.start, placeholders);
+            let result = format_plain_with_diagnostics(
+                text,
+                options,
+                region.start,
+                placeholders,
+                terminable <= region.end,
+            );
             formatted.push_str(&result.formatted);
             parse_errors.extend(result.parse_errors);
         } else {

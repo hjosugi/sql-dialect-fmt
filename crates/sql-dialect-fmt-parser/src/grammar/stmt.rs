@@ -28,6 +28,12 @@ pub(super) fn statement_or_flow(p: &mut Parser) {
     }
 }
 
+/// Whether a statement may begin here although no `;` ended the one before it: only in dialects
+/// that tolerate it, and only on a statement keyword — never on a bare word or expression.
+pub(super) fn may_follow_without_semicolon(p: &Parser) -> bool {
+    p.dialect().tolerates_implicit_statement_boundaries() && at_sql_stmt_start(p)
+}
+
 pub(super) fn at_stmt_start(p: &Parser) -> bool {
     at_sql_stmt_start(p) || super::at_expr_start(p)
 }

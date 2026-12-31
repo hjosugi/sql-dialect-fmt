@@ -20,11 +20,12 @@ struct MeaningfulToken {
 
 /// Source-side fingerprint used to validate one printed candidate.
 ///
-/// Token kinds must always match. Case-normalized token text must also match unless the exact CST
+/// Token kinds must always match, and so must statement boundaries (see [`keeps_boundaries`]). Case-normalized token text must also match unless the exact CST
 /// token is an embedded body that lowering intentionally reformats.
 pub(crate) struct OutputGuard {
     source: Vec<MeaningfulToken>,
     may_rewrite_text: Vec<bool>,
+    boundaries: Vec<usize>,
 }
 
 impl OutputGuard {
@@ -34,6 +35,7 @@ impl OutputGuard {
         Self {
             source,
             may_rewrite_text,
+            boundaries: boundaries(lexed),
         }
     }
 
@@ -60,7 +62,10 @@ impl OutputGuard {
         placeholders: &[&dyn PlaceholderMatcher],
     ) -> bool {
         let lexed = lex(candidate, dialect, param_types, placeholders);
-        if !lexed.errors.is_empty() || self.source.len() != self.may_rewrite_text.len() {
+        if !lexed.errors.is_empty()
+            || self.source.len() != self.may_rewrite_text.len()
+            || !keeps_boundaries(&self.boundaries, &lexed)
+        {
             return false;
         }
         let mut candidate = meaningful_tokens(&lexed);
@@ -130,6 +135,7 @@ pub(crate) fn preserves_meaningful_token_kinds(
     let candidate = lex(candidate, dialect, param_types, placeholders);
     source.errors.is_empty()
         && candidate.errors.is_empty()
+        && keeps_boundaries(&boundaries(&source), &candidate)
         && meaningful_tokens(&source)
             .map(|token| token.kind)
             .eq(meaningful_tokens(&candidate).map(|token| token.kind))
@@ -155,6 +161,51 @@ fn meaningful_signature(lexed: &Lexed<'_>) -> Vec<MeaningfulToken> {
             normalized_text: token.text.to_ascii_uppercase(),
         })
         .collect()
+}
+
+/// Where the `;`s are: for each run of them, how many meaningful tokens come before it. A run at
+/// the very start separates nothing and is left out.
+fn boundaries(lexed: &Lexed<'_>) -> Vec<usize> {
+    let mut seen = 0;
+    let mut boundaries = Vec::new();
+    for token in &lexed.tokens {
+        if token.kind == SyntaxKind::SEMICOLON {
+            if seen > 0 && boundaries.last() != Some(&seen) {
+                boundaries.push(seen);
+            }
+        } else if is_meaningful(token.kind) {
+            seen += 1;
+        }
+    }
+    boundaries
+}
+
+/// Every `;` of the source is still in the candidate, and the candidate only adds one where nothing
+/// can be cut in two: at the end, or before a word that closes a block or batch.
+fn keeps_boundaries(source: &[usize], candidate: &Lexed<'_>) -> bool {
+    const CLOSERS: [&str; 8] = [
+        "BEGIN",
+        "END",
+        "ELSE",
+        "ELSEIF",
+        "WHEN",
+        "EXCEPTION",
+        "UNTIL",
+        "GO",
+    ];
+    let words: Vec<&str> = meaningful_tokens(candidate)
+        .map(|token| token.text)
+        .collect();
+    let candidate = boundaries(candidate);
+    source
+        .iter()
+        .all(|boundary| candidate.binary_search(boundary).is_ok())
+        && candidate.iter().all(|boundary| {
+            source.binary_search(boundary).is_ok()
+                || words
+                    .get(*boundary)
+                    .is_none_or(|next| CLOSERS.iter().any(|word| next.eq_ignore_ascii_case(word)))
+        })
 }
 
 fn meaningful_tokens<'lexed, 'source: 'lexed>(

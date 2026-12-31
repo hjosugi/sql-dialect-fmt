@@ -69,10 +69,10 @@ pub(crate) fn source_file(p: &mut Parser) {
             m.complete(p, GO_STMT);
             need_separator = false;
         } else if stmt::at_stmt_start(p) {
-            // Non-core dialects must separate statements with `;`. Without one, an unrecognized
-            // trailing clause would otherwise be re-parsed as a fresh statement and the formatter
-            // would invent a `;`; diagnose it instead so the caller keeps the source verbatim.
-            if need_separator && !p.dialect().tolerates_implicit_statement_boundaries() {
+            // Without a `;`, an unrecognized trailing clause (or a typo such as `WEHRE`) would be
+            // re-parsed as a fresh statement and cut off from the one it belongs to; diagnose it
+            // instead so the caller keeps the source verbatim.
+            if need_separator && !stmt::may_follow_without_semicolon(p) {
                 p.error("expected ';' between statements");
             }
             stmt::statement_or_flow(p);

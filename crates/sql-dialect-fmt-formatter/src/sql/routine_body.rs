@@ -559,7 +559,7 @@ fn format_embedded_sql_body_token(text: &str, ctx: Ctx) -> Option<String> {
     if !parse.errors().is_empty() {
         return None;
     }
-    let doc = lower_source(&parse.syntax(), ctx);
+    let doc = lower_source(&parse.syntax(), ctx, false);
     let formatted = print(
         &doc,
         &PrintOptions {

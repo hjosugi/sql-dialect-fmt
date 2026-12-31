@@ -97,7 +97,10 @@ fn stmt_list(p: &mut Parser, is_end: impl Fn(&Parser) -> bool) {
             continue; // a stray/empty `;`
         }
         block_statement(p);
-        p.eat(SEMICOLON);
+        if !p.eat(SEMICOLON) && !is_end(p) && !p.at_eof() && !stmt::may_follow_without_semicolon(p)
+        {
+            p.error("expected ';' between statements");
+        }
     }
     m.complete(p, STMT_LIST);
 }

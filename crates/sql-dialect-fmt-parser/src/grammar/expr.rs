@@ -98,6 +98,16 @@ pub(super) fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
             lhs = m.complete(p, CAST_EXPR);
             continue;
         }
+        // `<expr> COLLATE '<spec>'`, or a bare collation name (`COLLATE nocase`).
+        if p.nth_contextual(0, ContextualKeyword::Collate)
+            && (p.nth_at(1, STRING) || p.nth_at(1, IDENT) || p.nth_at(1, QUOTED_IDENT))
+        {
+            let m = lhs.precede(p);
+            p.bump_as(CONTEXTUAL_KEYWORD);
+            p.bump_any();
+            lhs = m.complete(p, BIN_EXPR);
+            continue;
+        }
         // Semi-structured / VARIANT path access: `col:path.to.field`, `col:a[0]:b`.
         if p.at(COLON) {
             let m = lhs.precede(p);
@@ -197,6 +207,10 @@ pub(super) fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
                 p.bump_any(); // LIKE / ILIKE / RLIKE / REGEXP
             }
             like_rhs(p);
+            if p.nth_contextual(0, ContextualKeyword::Escape) && p.nth_at(1, STRING) {
+                p.bump_as(CONTEXTUAL_KEYWORD);
+                p.bump(STRING);
+            }
             lhs = m.complete(p, BIN_EXPR);
             continue;
         }

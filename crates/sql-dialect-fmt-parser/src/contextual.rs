@@ -272,6 +272,8 @@ contextual_keywords! {
     Check => "check",
     /// A column `COLLATE '<spec>'`.
     Collate => "collate",
+    /// `LIKE <pattern> ESCAPE '<char>'`.
+    Escape => "escape",
     // ---- Databricks / Delta maintenance + cache statements (contextual at statement start, so the
     // words stay ordinary identifiers under Snowflake and elsewhere under Databricks) ----
     /// `VACUUM <table|path> ...` — Delta file cleanup statement.

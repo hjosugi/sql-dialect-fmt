@@ -13,9 +13,10 @@ pub(super) struct CommentInfo {
     pub(super) text: String,
     /// A `--`/`//` line comment (must end its line) vs a `/* */` block comment (can sit inline).
     pub(super) is_line: bool,
-    /// Line-level tool directives such as `-- noqa` and `-- sql-dialect-fmt:` must stay associated with
-    /// the code line they annotate when the formatter synthesizes a statement terminator.
-    pub(super) is_directive: bool,
+    /// Whether code precedes the comment on its source line.
+    pub(super) same_line: bool,
+    /// Whether the line ends right after the comment.
+    pub(super) ends_line: bool,
 }
 
 /// Comments of one statement, keyed by the start offset of the significant token they attach to.
@@ -34,6 +35,8 @@ impl Comments {
         let mut comments = Comments::default();
         let mut last_significant: Option<u32> = None;
         let mut newline_since = true; // statement start behaves like "on its own line"
+                                      // The kind of the last code token, commas included.
+        let mut previous = None;
         let mut pending_leading: Vec<CommentInfo> = Vec::new();
 
         for token in stmt
@@ -42,6 +45,9 @@ impl Comments {
         {
             let kind = token.kind();
             if kind == NEWLINE {
+                if let Some(comment) = pending_leading.last_mut() {
+                    comment.ends_line = true;
+                }
                 newline_since = true;
                 continue;
             }
@@ -49,13 +55,37 @@ impl Comments {
                 continue;
             }
             if kind.is_comment() {
-                let info = CommentInfo {
+                let mut info = CommentInfo {
                     text: token.text().trim_end().to_string(),
                     is_line: kind == COMMENT,
-                    is_directive: is_directive_comment(token.text()),
+                    same_line: !newline_since,
+                    ends_line: kind == COMMENT,
                 };
+                // Written after the previous statement on its line: emitted there, not here.
+                if last_significant.is_none() && follows_code_on_line(&token) {
+                    continue;
+                }
+                // A comment just inside a bracket, or `a, /* b */ c`, belongs to what follows.
+                let inside = matches!(previous, Some(L_PAREN | L_BRACKET | L_BRACE));
+                let labels =
+                    previous == Some(COMMA) && kind != COMMENT && precedes_code_on_line(&token);
+                if inside || labels {
+                    // A `--` comment moves to a line of its own.
+                    info.same_line &= kind != COMMENT;
+                    pending_leading.push(info);
+                    newline_since = false;
+                    continue;
+                }
                 match last_significant {
-                    Some(anchor) if !newline_since => {
+                    // Only one `--` comment can end a line. A second one (written after the comma
+                    // on the following line) leads the next token instead of being glued on.
+                    Some(anchor)
+                        if !newline_since
+                            && !comments
+                                .trailing
+                                .get(&anchor)
+                                .is_some_and(|list| list.iter().any(|c| c.is_line)) =>
+                    {
                         comments.trailing.entry(anchor).or_default().push(info);
                     }
                     _ => pending_leading.push(info),
@@ -67,6 +97,7 @@ impl Comments {
             // real comma token, so a comment written after one (`col, -- note`) belongs to the item
             // before it. Keep the anchor and pending leads pointed at the surrounding real tokens.
             if kind == COMMA {
+                previous = Some(COMMA);
                 newline_since = false;
                 continue;
             }
@@ -95,6 +126,7 @@ impl Comments {
             }
             last_significant = Some(start);
             newline_since = false;
+            previous = Some(kind);
         }
 
         // Comments with no following token become trailing of the last significant token.
@@ -128,52 +160,57 @@ impl Comments {
         let last = stmt
             .descendants_with_tokens()
             .filter_map(|el| el.into_token())
-            .filter(|t| !t.kind().is_trivia() && t.kind() != COMMA)
-            .last();
+            .filter(|t| !t.kind().is_trivia())
+            .last()
+            // Before a trailing `,` a comment is inside the statement, not at its end.
+            .filter(|t| t.kind() != COMMA);
         last.and_then(|token| self.trailing.remove(&offset(&token)))
             .unwrap_or_default()
     }
 }
 
-pub(super) fn directive_comment_same_line_after_stmt(
-    last_stmt_end: Option<usize>,
-    token: &SyntaxToken,
-) -> bool {
-    is_directive_comment(token.text())
-        && last_stmt_end.is_some_and(|end| {
-            let mut previous = token.prev_sibling_or_token();
-            while let Some(element) = previous {
-                let element_end: usize = element.text_range().end().into();
-                if element_end <= end {
-                    return true;
-                }
-                if element
-                    .as_token()
-                    .is_some_and(|token| token.text().contains(['\n', '\r']))
-                {
-                    return false;
-                }
-                previous = element.prev_sibling_or_token();
-            }
-            false
-        })
+/// Whether code follows `comment` on its source line.
+fn precedes_code_on_line(comment: &SyntaxToken) -> bool {
+    std::iter::successors(comment.next_token(), SyntaxToken::next_token)
+        .find(|token| token.kind() != WHITESPACE)
+        .is_some_and(|token| !token.kind().is_trivia())
+}
+
+/// The comments of `stmt` that follow its last code token.
+pub(super) fn after_code(stmt: &SyntaxNode) -> Vec<CommentInfo> {
+    let mut after = Vec::new();
+    for token in stmt
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        let kind = token.kind();
+        if kind.is_comment() {
+            after.push(CommentInfo {
+                text: token.text().trim_end().to_string(),
+                is_line: kind == COMMENT,
+                same_line: follows_code_on_line(&token),
+                ends_line: true,
+            });
+        } else if !kind.is_trivia() {
+            after.clear();
+        }
+    }
+    after
+}
+
+/// Whether code precedes `comment` on its source line.
+pub(super) fn follows_code_on_line(comment: &SyntaxToken) -> bool {
+    let mut previous = comment.prev_token();
+    while let Some(token) = previous {
+        match token.kind() {
+            NEWLINE => return false,
+            kind if !kind.is_trivia() => return true,
+            _ => previous = token.prev_token(),
+        }
+    }
+    false
 }
 
 fn offset(token: &SyntaxToken) -> u32 {
     token.text_range().start().into()
-}
-
-fn is_directive_comment(text: &str) -> bool {
-    let Some(body) = text
-        .trim_start()
-        .strip_prefix("--")
-        .or_else(|| text.trim_start().strip_prefix("//"))
-    else {
-        return false;
-    };
-    let lower = body.trim_start().to_ascii_lowercase();
-    lower.starts_with("noqa")
-        || lower.starts_with("sql-dialect-fmt:")
-        || lower.starts_with("snowfmt:")
-        || lower.starts_with("fmt:")
 }

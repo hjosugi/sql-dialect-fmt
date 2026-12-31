@@ -13,11 +13,12 @@
 //! punctuation token), the whole statement falls back to a **verbatim** copy, so the formatter
 //! never drops or mangles a comment. Round-trip and idempotency tests guard these guarantees.
 
-use sql_dialect_fmt_syntax::{Dialect, SyntaxKind, SyntaxNode, SyntaxToken};
+use sql_dialect_fmt_syntax::{Dialect, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
 use crate::doc::{
-    break_parent, concat, empty, hard_line, line_suffix, source_code_slice, space, text, Doc,
+    break_parent, comment_suffix, concat, empty, fresh_line, hard_line, soft_space,
+    source_code_slice, space, text, Doc,
 };
 use crate::{CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout};
 
@@ -32,7 +33,7 @@ mod routine_body;
 mod scripting;
 mod spacing;
 
-use comments::{directive_comment_same_line_after_stmt, CommentInfo, Comments};
+use comments::{follows_code_on_line, CommentInfo, Comments};
 pub(crate) use routine_body::{
     prepare_routine_bodies_with_trailing_space, token_text_may_be_reformatted,
     PreparedRoutineBodies,
@@ -83,32 +84,52 @@ pub(crate) struct Ctx {
 }
 
 /// Lower a `SOURCE_FILE` node into a document: each statement formatted, separated according to
-/// the author's grouping (at most one blank line), and terminated with a semicolon.
+/// the author's grouping (at most one blank line). A `;` the author wrote stays and the last
+/// statement gains one, but none is invented between two statements — nor at all in a template
+/// (a dbt model ending in `;` no longer runs).
 ///
 /// A statement's own leading/interior comments attach *inside* its node and are placed by the
 /// statement lowering. Trivia trailing the final statement — including a comment-only file — lands
 /// as direct token children of the root; those comments are re-emitted here so nothing is dropped.
-pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx) -> Doc {
-    lower_source_impl(root, ctx, None)
+///
+/// `terminate_last` is false when the source is only part of something (a routine body, a region,
+/// a selection): its last statement then gets no `;` it did not have, unless it is a `BEGIN … END`
+/// block.
+pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) -> Doc {
+    lower_source_impl(root, ctx, None, terminate_last)
 }
 
 pub(crate) fn lower_source_with_prepared(
     root: &SyntaxNode,
     ctx: Ctx,
     prepared_routine_bodies: PreparedRoutineBodies,
+    terminate_last: bool,
 ) -> Doc {
-    lower_source_impl(root, ctx, Some(prepared_routine_bodies))
+    lower_source_impl(root, ctx, Some(prepared_routine_bodies), terminate_last)
 }
 
 fn lower_source_impl(
     root: &SyntaxNode,
     ctx: Ctx,
     mut prepared_routine_bodies: Option<PreparedRoutineBodies>,
+    terminate_last: bool,
 ) -> Doc {
     let mut parts = Vec::new();
     let mut emitted = false;
-    let mut last_stmt_end: Option<usize> = None;
+    let mut comments = Trailing::default();
+    let terminate_last = terminate_last && !is_template(root);
+    // Comments ahead of the first statement that no statement holds (a comment-only file).
+    comments.take_root(&mut parts, root.children_with_tokens());
     for stmt in root.children() {
+        // Comments written after the previous statement on its line stay there.
+        for token in stmt
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .take_while(|token| token.kind().is_trivia() && token.kind() != NEWLINE)
+            .filter(|token| token.kind().is_comment() && follows_code_on_line(token))
+        {
+            comments.token(&mut parts, &token);
+        }
         if emitted {
             match ctx.lines_between_queries {
                 Some(blank_lines) => {
@@ -125,50 +146,129 @@ fn lower_source_impl(
                 }
             }
         }
+        for comment in comments.carried.drain(..) {
+            parts.push(comment);
+            parts.push(hard_line());
+        }
         let statement_bodies = prepared_routine_bodies
             .as_mut()
             .map(|prepared| prepared.take_for_node(&stmt));
         let lowered = lower_stmt(&stmt, ctx, statement_bodies);
         parts.push(lowered.body);
         // A `GO` batch separator is a bare line, not a semicolon-terminated statement.
-        if !matches!(stmt.kind(), GO_STMT | TEMPLATE_STMT) {
+        if !matches!(stmt.kind(), GO_STMT | TEMPLATE_STMT) && terminates(&stmt, terminate_last) {
             if ctx.newline_before_semicolon {
                 parts.push(hard_line());
             }
             parts.push(text(";"));
         }
-        for comment in lowered.end_comments {
-            if comment.is_line && comment.is_directive {
-                parts.push(space());
-                parts.push(text(comment.text));
-            } else {
-                parts.push(hard_line());
-                parts.push(text(comment.text));
-            }
-        }
         emitted = true;
-        last_stmt_end = Some(stmt.text_range().end().into());
-    }
-
-    // Root-level (trailing) comments, kept verbatim each on its own line.
-    let mut need_break = emitted;
-    for token in root
-        .children_with_tokens()
-        .filter_map(|el| el.into_token())
-        .filter(|t| t.kind().is_comment())
-    {
-        if need_break {
-            if directive_comment_same_line_after_stmt(last_stmt_end, &token) {
-                parts.push(space());
-            } else {
-                parts.push(hard_line());
-            }
+        // A comment that ended the statement's line still ends it, now after the `;`.
+        comments.line_open = true;
+        for comment in lowered.end_comments {
+            comments.push(&mut parts, comment.text, comment.is_line, comment.same_line);
         }
-        parts.push(text(token.text().trim_end().to_string()));
-        need_break = true;
+        // Comments between this statement and the next: before or after its `;`, or at the end.
+        let rest = std::iter::successors(stmt.next_sibling_or_token(), |element| {
+            element.next_sibling_or_token()
+        });
+        comments.take_root(&mut parts, rest);
+    }
+    for comment in comments.carried {
+        if !parts.is_empty() {
+            parts.push(hard_line());
+        }
+        parts.push(comment);
     }
 
     concat(parts)
+}
+
+/// Comments between statements: each ends the line of the code it followed, or waits to lead the
+/// next statement on a line of its own.
+#[derive(Default)]
+struct Trailing {
+    /// Whether the last statement's line can still take a comment.
+    line_open: bool,
+    carried: Vec<Doc>,
+}
+
+impl Trailing {
+    fn push(&mut self, parts: &mut Vec<Doc>, comment: String, is_line: bool, follows_code: bool) {
+        if self.line_open && follows_code {
+            parts.push(space());
+            parts.push(text(comment));
+            self.line_open = !is_line;
+        } else {
+            self.carried.push(text(comment));
+            self.line_open = false;
+        }
+    }
+
+    fn token(&mut self, parts: &mut Vec<Doc>, token: &SyntaxToken) {
+        self.push(
+            parts,
+            token.text().trim_end().to_string(),
+            token.kind() == COMMENT,
+            follows_code_on_line(token),
+        );
+    }
+
+    /// Take the comments among `elements` up to the next statement.
+    fn take_root(&mut self, parts: &mut Vec<Doc>, elements: impl Iterator<Item = SyntaxElement>) {
+        for token in elements
+            .map_while(|element| element.into_token())
+            .filter(|token| token.kind().is_comment())
+        {
+            self.token(parts, &token);
+        }
+    }
+}
+
+/// Whether to write `;` after `stmt`: one follows it in the source (or a `GO` separator does), or
+/// nothing follows and `terminate_last` asks for it. Inventing one before other code would cut a
+/// statement in two.
+fn terminates(stmt: &SyntaxNode, terminate_last: bool) -> bool {
+    let mut next = stmt.next_sibling_or_token();
+    while let Some(element) = next {
+        if !element.kind().is_trivia() {
+            return element.kind() == SEMICOLON || (element.kind() == GO_STMT && is_closed(stmt));
+        }
+        next = element.next_sibling_or_token();
+    }
+    (terminate_last || stmt.kind() == BLOCK_STMT) && is_closed(stmt)
+}
+
+/// Whether a `;` written after `stmt` would end it: its brackets are balanced and it does not
+/// already hold one as its last token.
+fn is_closed(stmt: &SyntaxNode) -> bool {
+    let mut depth = 0i32;
+    let mut last = None;
+    for token in stmt
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+    {
+        match token.kind() {
+            L_PAREN | L_BRACKET | L_BRACE => depth += 1,
+            R_PAREN | R_BRACKET | R_BRACE => depth -= 1,
+            _ => {}
+        }
+        last = Some(token.kind());
+    }
+    depth == 0 && last != Some(SEMICOLON)
+}
+
+/// Whether the source is a Jinja / dbt template, whose rendered text is not ours to terminate.
+fn is_template(root: &SyntaxNode) -> bool {
+    root.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| is_template_token(token.kind(), token.text()))
+}
+
+/// A `{% … %}` or `{{ … }}` tag.
+pub(crate) fn is_template_token(kind: SyntaxKind, text: &str) -> bool {
+    kind == TEMPLATE_TAG || (kind == PLACEHOLDER && text.starts_with("{{"))
 }
 
 fn statement_has_leading_blank_line(stmt: &SyntaxNode) -> bool {
@@ -217,12 +317,19 @@ fn lower_stmt(
         (SELECT_STMT, _) => low.lower_select(stmt),
         _ => low.lower_node(stmt),
     };
-    let body = if low.comments.all_placed() {
-        concat(vec![prefix, body])
+    if low.comments.all_placed() {
+        LoweredStmt {
+            body: concat(vec![prefix, body]),
+            end_comments,
+        }
     } else {
-        trimmed_text(stmt)
-    };
-    LoweredStmt { body, end_comments }
+        // Verbatim up to the last code token: the comments inside that slice must not be emitted
+        // a second time.
+        LoweredStmt {
+            body: trimmed_text(stmt),
+            end_comments: comments::after_code(stmt),
+        }
+    }
 }
 
 struct LoweredStmt {
@@ -240,6 +347,7 @@ struct Lowerer {
     prev: Option<SyntaxKind>,
     prev_unary: bool,
     line_comment_pending: bool,
+    after_block_comment: bool,
 }
 
 impl Lowerer {
@@ -250,6 +358,7 @@ impl Lowerer {
             prev: None,
             prev_unary: false,
             line_comment_pending: false,
+            after_block_comment: false,
         }
     }
 
@@ -346,35 +455,84 @@ impl Lowerer {
         let mut parts = Vec::new();
         parts.push(self.take_line_comment_break());
         let has_leading = !leading.is_empty();
-        if has_leading && self.prev.is_some() {
-            parts.push(hard_line());
+        // A comment written alone on its line keeps one, and never gets ahead of a comment still
+        // waiting for this line's end.
+        if leading
+            .first()
+            .is_some_and(|comment| !comment.same_line && comment.ends_line)
+        {
+            parts.push(break_parent());
+            parts.push(fresh_line());
             self.prev = None;
             self.prev_unary = false;
         }
         for comment in leading {
+            parts.push(soft_space());
             parts.push(text(comment.text));
-            parts.push(hard_line());
+            // A block comment written in front of the token stays there.
+            parts.push(if comment.ends_line {
+                hard_line()
+            } else {
+                space()
+            });
         }
         // After a leading comment the token begins a fresh line, so it takes no leading space.
+        // Code after a block comment is spaced off it, or a second pass would read the comment as
+        // that token's own.
+        let after_block_comment = std::mem::take(&mut self.after_block_comment);
         let sep = if has_leading {
             empty()
+        } else if after_block_comment
+            && !matches!(
+                token.kind(),
+                COMMA | SEMICOLON | R_PAREN | R_BRACKET | R_BRACE | DOT
+            )
+        {
+            soft_space()
         } else {
             self.sep_before(token.kind())
         };
         self.advance(token.kind());
         parts.push(sep);
         parts.push(rendered);
+        let mut line_commented = false;
         for comment in trailing {
             if comment.is_line {
-                // A line comment must end its line: defer it, and force the line to break.
-                parts.push(line_suffix(concat(vec![space(), text(comment.text)])));
+                // A line comment must end its line: defer it, and force the line to break. A
+                // second one cannot share that line.
+                let lead = if line_commented { hard_line() } else { space() };
+                line_commented = true;
+                parts.push(comment_suffix(concat(vec![lead, text(comment.text)])));
                 parts.push(break_parent());
                 self.line_comment_pending = true;
             } else {
                 parts.push(space());
                 parts.push(text(comment.text));
+                self.after_block_comment = true;
             }
         }
+        concat(parts)
+    }
+
+    /// `node` as written, from its first significant token. Comments before that token are placed
+    /// like any other token's, so they are not repeated by the slice.
+    fn verbatim_node(&mut self, node: &SyntaxNode) -> Doc {
+        let Some(first) = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())
+        else {
+            return empty();
+        };
+        let mut parts = Vec::new();
+        for comment in self.comments.take_leading(&first) {
+            parts.push(text(comment.text));
+            parts.push(hard_line());
+        }
+        let start = first.text_range().start() - node.text_range().start();
+        let mut source = node.text().to_string().split_off(usize::from(start));
+        source.truncate(source.trim_end().len());
+        parts.push(text(source));
         concat(parts)
     }
 
@@ -578,7 +736,26 @@ fn is_dense_operator(kind: SyntaxKind) -> bool {
 /// `node.text()` is a rope view, so it must be collected into a `String`; trimming in place then
 /// avoids the second `String` the `…to_string().trim().to_string()` idiom would allocate.
 fn trimmed_text(node: &SyntaxNode) -> Doc {
+    // A leading comment that trails the previous statement's line is written there already.
+    let taken: usize = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .take_while(|token| token.kind().is_trivia() && token.kind() != NEWLINE)
+        .filter(|token| !token.kind().is_comment() || follows_code_on_line(token))
+        .map(|token| token.text().len())
+        .sum();
     let mut s = node.text().to_string();
+    if let Some(last) = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .last()
+    {
+        s.truncate(usize::from(
+            last.text_range().end() - node.text_range().start(),
+        ));
+    }
+    let mut s = s.split_off(taken.min(s.len()));
     s.truncate(s.trim_end().len());
     let start = s.len() - s.trim_start().len();
     if start > 0 {

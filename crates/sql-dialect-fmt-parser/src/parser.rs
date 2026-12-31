@@ -22,6 +22,9 @@ pub(crate) use crate::contextual::ContextualKeyword;
 pub(crate) struct Parser<'a> {
     input: &'a Input<'a>,
     dialect: Dialect,
+    /// The keyword each meaningful token spells in `dialect`, resolved once: lookahead asks about
+    /// the same token many times over.
+    keywords: Vec<Option<SyntaxKind>>,
     pos: usize,
     fuel: Cell<u32>,
     exhausted_fuel_at: Cell<Option<usize>>,
@@ -31,9 +34,16 @@ pub(crate) struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     pub(crate) fn new(input: &'a Input<'a>, dialect: Dialect) -> Self {
+        let keywords = (0..input.len())
+            .map(|pos| match input.kind(pos) {
+                SyntaxKind::IDENT => keyword_kind_for(input.text(pos), dialect),
+                _ => None,
+            })
+            .collect();
         Parser {
             input,
             dialect,
+            keywords,
             pos: 0,
             fuel: Cell::new(INITIAL_FUEL),
             exhausted_fuel_at: Cell::new(None),
@@ -86,22 +96,22 @@ impl<'a> Parser<'a> {
         self.input.kind(self.pos + n)
     }
 
-    /// Whether `text` is a *reserved* keyword in this parser's [`Dialect`], and its kind if so.
+    /// Whether the token at `pos` is a *reserved* keyword in this parser's [`Dialect`], and its kind
+    /// if so.
     ///
     /// The single point where keyword reservation is resolved for the active dialect: every
     /// keyword decision (`at`, `at_name`, `at_keyword`, `nth_at`, `current_remapped`) routes through
     /// here, so a Snowflake-only word like `TASK`/`FLATTEN` is a plain identifier under Databricks
     /// while Snowflake reservation (the default) is unchanged.
     #[inline]
-    fn keyword_kind(&self, text: &str) -> Option<SyntaxKind> {
-        keyword_kind_for(text, self.dialect)
+    fn keyword_kind(&self, pos: usize) -> Option<SyntaxKind> {
+        self.keywords.get(pos).copied().flatten()
     }
 
     /// Is the current token `kind`? Keyword kinds match a raw `IDENT` whose text is that keyword.
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {
         if kind.is_keyword() {
-            self.nth(0) == SyntaxKind::IDENT
-                && self.keyword_kind(self.input.text(self.pos)) == Some(kind)
+            self.nth(0) == SyntaxKind::IDENT && self.keyword_kind(self.pos) == Some(kind)
         } else {
             self.nth(0) == kind
         }
@@ -117,7 +127,7 @@ impl<'a> Parser<'a> {
         match self.nth(0) {
             SyntaxKind::QUOTED_IDENT | SyntaxKind::PLACEHOLDER => true,
             SyntaxKind::IDENT => self
-                .keyword_kind(self.input.text(self.pos))
+                .keyword_kind(self.pos)
                 .is_none_or(is_identifier_compatible_keyword),
             _ => false,
         }
@@ -132,7 +142,7 @@ impl<'a> Parser<'a> {
     /// Is the current token a (reserved-spelled) keyword word? Used to recognize a keyword used as a
     /// function name (`first(x)`, `last(x)`), the complement of [`Self::at_name`].
     pub(crate) fn at_keyword(&self) -> bool {
-        self.nth(0) == SyntaxKind::IDENT && self.keyword_kind(self.input.text(self.pos)).is_some()
+        self.nth(0) == SyntaxKind::IDENT && self.keyword_kind(self.pos).is_some()
     }
 
     /// Is the token `n` ahead a given [`ContextualKeyword`]: a bare `IDENT` whose text matches
@@ -155,8 +165,7 @@ impl<'a> Parser<'a> {
     /// (`NOT IN`, `NOT LIKE`, `( SELECT`, ...).
     pub(crate) fn nth_at(&self, n: usize, kind: SyntaxKind) -> bool {
         if kind.is_keyword() {
-            self.nth(n) == SyntaxKind::IDENT
-                && self.keyword_kind(self.input.text(self.pos + n)) == Some(kind)
+            self.nth(n) == SyntaxKind::IDENT && self.keyword_kind(self.pos + n) == Some(kind)
         } else {
             self.nth(n) == kind
         }
@@ -167,8 +176,7 @@ impl<'a> Parser<'a> {
     fn current_remapped(&self) -> SyntaxKind {
         let raw = self.input.kind(self.pos);
         if raw == SyntaxKind::IDENT {
-            self.keyword_kind(self.input.text(self.pos))
-                .unwrap_or(SyntaxKind::IDENT)
+            self.keyword_kind(self.pos).unwrap_or(SyntaxKind::IDENT)
         } else {
             raw
         }
@@ -179,7 +187,7 @@ impl<'a> Parser<'a> {
         !self.at_eof()
             && if kind.is_keyword() {
                 self.input.kind(self.pos) == SyntaxKind::IDENT
-                    && self.keyword_kind(self.input.text(self.pos)) == Some(kind)
+                    && self.keyword_kind(self.pos) == Some(kind)
             } else {
                 self.input.kind(self.pos) == kind
             }

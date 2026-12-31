@@ -119,7 +119,8 @@ fn line_ending_option_controls_printed_newlines() {
 #[test]
 fn format_off_on_directives_preserve_disabled_regions() {
     let src = "select a\n-- sql-dialect-fmt: off\nselect    a,b from t\n-- sql-dialect-fmt: on\nselect c from u";
-    let expected = "SELECT a;\n-- sql-dialect-fmt: off\nselect    a,b from t\n-- sql-dialect-fmt: on\nSELECT c\nFROM u;\n";
+    // No `;` is added before the disabled region: the statement may continue into it.
+    let expected = "SELECT a\n-- sql-dialect-fmt: off\nselect    a,b from t\n-- sql-dialect-fmt: on\nSELECT c\nFROM u;\n";
     let out = fmt(src);
     assert_eq!(out, expected);
     assert_eq!(fmt(&out), out);
@@ -1059,7 +1060,7 @@ fn session_set_and_execute_immediate_format_inline() {
     );
     assert_eq!(
         fmt("execute immediate $$select a,b from t$$ using (x)"),
-        "EXECUTE IMMEDIATE $$\nSELECT a, b\nFROM t;\n$$ USING (x);\n"
+        "EXECUTE IMMEDIATE $$\nSELECT a, b\nFROM t\n$$ USING (x);\n"
     );
 }
 
@@ -1433,14 +1434,23 @@ fn quoted_control_whitespace_is_never_trimmed_from_a_token() {
 }
 
 #[test]
-fn token_boundary_change_falls_back_to_the_clean_source() {
+fn a_comment_beside_a_minus_does_not_swallow_it() {
     // 60-second formatter fuzz regression. Moving a line comment beside a standalone minus could
-    // form a new `--` comment and swallow that meaningful token. The formatter's output
-    // postcondition must reject any candidate whose significant token kinds changed.
+    // form a new `--` comment and swallow that meaningful token.
     let sql = "-z%-\n---]\n--\u{2}----:\r--\nKjz%-\n---]\n:\r--\n--%\ngj";
     let options = adaptive_options();
     assert!(parse(sql).errors().is_empty());
-    assert_eq!(format(sql, &options), sql);
+    let once = format(sql, &options);
+    let meaningful = |text: &str| {
+        tokenize(text)
+            .tokens
+            .into_iter()
+            .filter(|token| !token.kind.is_trivia() && token.kind != SyntaxKind::SEMICOLON)
+            .map(|token| (token.kind, token.text.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(meaningful(&once), meaningful(sql));
+    assert_eq!(format(&once, &options), once);
 }
 
 #[test]
@@ -1460,7 +1470,7 @@ fn adjacent_line_comment_is_separated_on_the_first_pass() {
     let sql = "+\n--\u{2}\n:K";
     let options = adaptive_options().with_dialect(Dialect::Databricks);
     let once = format(sql, &options);
-    assert_eq!(once, "+ --\u{2}\n:K;\n");
+    assert_eq!(once, "+\n--\u{2}\n:K;\n");
     assert_eq!(format(&once, &options), once);
 }
 
@@ -1482,9 +1492,11 @@ fn statement_end_comments_format_idempotently() {
 
 #[test]
 fn line_comment_before_structured_child_formats_idempotently() {
-    let once = fmt("'abc' //* b */$$\n(a)$$ $$$$$$ ");
-    assert_eq!(once, "'abc' //* b */$$\n(a);\n$$ $$;\n$$$$;\n");
+    let once = fmt("'abc'; //* b */$$\n(a); $$ $$; $$$$");
     assert_eq!(fmt(&once), once);
+    // Without the separators nothing may be invented: the source stays as written.
+    let unseparated = "'abc' //* b */$$\n(a)$$ $$$$$$ ";
+    assert_eq!(fmt(unseparated), unseparated);
 }
 
 #[test]
@@ -1929,7 +1941,7 @@ fn jinja_expression_placeholders_format_as_atoms() {
     let bq = FormatOptions::default().with_dialect(Dialect::BigQuery);
     assert_eq!(
         format("select {{ col }} from {{ ref('t') }}", &bq),
-        "SELECT\n  {{ col }}\nFROM {{ ref('t') }};\n"
+        "SELECT\n  {{ col }}\nFROM {{ ref('t') }}\n"
     );
 }
 
@@ -1973,6 +1985,7 @@ fn jinja_control_tags_are_statement_boundaries() {
     use sql_dialect_fmt_formatter::FormatOptions;
     let options = FormatOptions::default().with_dialect(Dialect::PostgreSql);
     let once = format("{% if x %}\nselect a from t\n{% endif %}", &options);
-    assert_eq!(once, "{% if x %}\nSELECT\n  a\nFROM t;\n{% endif %}\n");
+    // A template is left unterminated: a dbt model ending in `;` no longer runs.
+    assert_eq!(once, "{% if x %}\nSELECT\n  a\nFROM t\n{% endif %}\n");
     assert_eq!(format(&once, &options), once);
 }

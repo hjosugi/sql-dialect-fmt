@@ -65,7 +65,8 @@ fn stdin_to_stdout_formats() {
 fn stdin_formats_realistic_javascript_routine_instead_of_silently_passing_it_through() {
     let tmp = TempDir::new().unwrap();
     let input = javascript_routine_trailing_whitespace_input();
-    let (code, out, err) = run(tmp.path(), &[], Some(&input));
+    // The shared fixture is indented by four.
+    let (code, out, err) = run(tmp.path(), &["--indent-width", "4"], Some(&input));
 
     assert_eq!(code, 0, "stderr: {err}");
     assert_ne!(out, input, "CLI silently returned the unformatted input");

@@ -75,6 +75,14 @@ pub enum Doc {
     /// A zero-width marker that forces every enclosing group to break, without itself emitting a
     /// newline. Pairs with line suffixes so a trailing `--` comment actually ends its line.
     BreakParent,
+    /// A line suffix holding a `--` comment: after it only punctuation may still be written on the
+    /// line; any other text starts the next one, so it can never end up behind the comment.
+    CommentSuffix(Box<Doc>),
+    /// A space unless one (or a line start) is already there.
+    SoftSpace,
+    /// End the line here if it already holds something (text or a waiting line suffix), so what
+    /// follows starts a line of its own. Nothing at the start of a line.
+    FreshLine,
 }
 
 /// How a [`Doc::Line`] renders, as a function of the enclosing group's mode.
@@ -196,6 +204,21 @@ pub fn empty() -> Doc {
 /// Defer `inner` to just before the next newline (used for trailing line comments).
 pub fn line_suffix(inner: Doc) -> Doc {
     Doc::LineSuffix(Box::new(inner))
+}
+
+/// A `--` comment to end the current line with (see [`Doc::CommentSuffix`]).
+pub(crate) fn comment_suffix(inner: Doc) -> Doc {
+    Doc::CommentSuffix(Box::new(inner))
+}
+
+/// A space where there is none yet (see [`Doc::SoftSpace`]).
+pub(crate) fn soft_space() -> Doc {
+    Doc::SoftSpace
+}
+
+/// Start a new line unless already at the start of one (see [`Doc::FreshLine`]).
+pub(crate) fn fresh_line() -> Doc {
+    Doc::FreshLine
 }
 
 /// Force enclosing groups to break without emitting a newline here.
@@ -357,6 +380,8 @@ enum Mode {
     Break,
 }
 
+static NEWLINE: Doc = Doc::Line(LineKind::Hard);
+
 #[derive(Clone, Copy)]
 struct Cmd<'a> {
     indent: usize,
@@ -395,9 +420,10 @@ fn last_line_width(s: &str) -> usize {
 fn has_forced_break(doc: &Doc) -> bool {
     match doc {
         Doc::Line(LineKind::Hard) | Doc::BreakParent => true,
+        Doc::SoftSpace | Doc::FreshLine => false,
         Doc::Line(_) | Doc::Text(..) | Doc::SourceCodeSlice(..) => false,
         // A line suffix's own content is deferred and must not force the current line to break.
-        Doc::LineSuffix(_) => false,
+        Doc::LineSuffix(_) | Doc::CommentSuffix(_) => false,
         // `if_group_breaks` resolves against its group's mode. Letting its broken arm force that
         // group to break would be circular; the flat arm is what can force flat layout impossible.
         Doc::IfBreak { flat, .. } => has_forced_break(flat),
@@ -423,7 +449,8 @@ fn flat_width(doc: &Doc) -> usize {
         Doc::Text(_, width) | Doc::SourceCodeSlice(_, width) => *width,
         Doc::Concat(parts) => parts.iter().map(flat_width).sum(),
         Doc::Indent(inner) | Doc::Group { content: inner, .. } => flat_width(inner),
-        Doc::LineSuffix(_) | Doc::BreakParent => 0,
+        Doc::LineSuffix(_) | Doc::CommentSuffix(_) | Doc::BreakParent | Doc::FreshLine => 0,
+        Doc::SoftSpace => 1,
         Doc::Line(LineKind::Space) => 1,
         Doc::Line(_) => 0,
         Doc::IfBreak { flat, .. } => flat_width(flat),
@@ -510,7 +537,13 @@ fn fits(mut remaining: isize, rest: &[Cmd], next: Cmd, opts: &PrintOptions) -> b
             }
             // A line suffix is deferred to the next newline; it does not consume current width.
             // A break parent is a zero-width marker. Neither affects whether the line fits.
-            Doc::LineSuffix(_) | Doc::BreakParent => {}
+            Doc::LineSuffix(_) | Doc::CommentSuffix(_) | Doc::BreakParent | Doc::FreshLine => {}
+            Doc::SoftSpace => {
+                remaining -= 1;
+                if remaining < 0 {
+                    return false;
+                }
+            }
             Doc::Line(kind) => match cmd.mode {
                 // A newline is taken here, so everything up to it fit.
                 Mode::Break => return true,
@@ -543,12 +576,14 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
     }];
     // Content deferred by `LineSuffix`, flushed in order just before the next newline (or at EOF).
     let mut line_suffixes: Vec<Cmd> = Vec::new();
+    let mut comment_waiting = false;
 
     loop {
         let cmd = match cmds.pop() {
             Some(cmd) => cmd,
             None if !line_suffixes.is_empty() => {
                 // Flush remaining suffixes at the document's end (no trailing newline followed).
+                comment_waiting = false;
                 while let Some(suffix) = line_suffixes.pop() {
                     cmds.push(suffix);
                 }
@@ -556,6 +591,18 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
             }
             None => break,
         };
+        if let Doc::Text(s, _) | Doc::SourceCodeSlice(s, _) = cmd.doc {
+            if comment_waiting && !s.trim().is_empty() && !s.starts_with([',', ';', ')', ']', '}'])
+            {
+                cmds.push(cmd);
+                cmds.push(Cmd {
+                    doc: &NEWLINE,
+                    mode: Mode::Break,
+                    ..cmd
+                });
+                continue;
+            }
+        }
         match cmd.doc {
             Doc::Text(s, width) => {
                 out.push_str(s);
@@ -614,6 +661,32 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
             }
             Doc::LineSuffix(inner) => line_suffixes.push(Cmd { doc: inner, ..cmd }),
             Doc::BreakParent => {}
+            Doc::CommentSuffix(inner) => {
+                line_suffixes.push(Cmd { doc: inner, ..cmd });
+                comment_waiting = true;
+            }
+            Doc::SoftSpace => {
+                if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+                    out.push(' ');
+                    col += 1;
+                }
+            }
+            Doc::FreshLine => {
+                let written = out
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|line| !line.trim().is_empty());
+                if written || !line_suffixes.is_empty() {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    cmds.push(Cmd {
+                        doc: &NEWLINE,
+                        mode: Mode::Break,
+                        ..cmd
+                    });
+                }
+            }
             Doc::Indent(inner) => cmds.push(Cmd {
                 indent: cmd.indent + opts.indent_width,
                 doc: inner,
@@ -663,6 +736,7 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
                     // reprocess the newline with an empty buffer.
                     if !line_suffixes.is_empty() {
                         cmds.push(cmd);
+                        comment_waiting = false;
                         while let Some(suffix) = line_suffixes.pop() {
                             cmds.push(suffix);
                         }
@@ -671,6 +745,7 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
                     out.push('\n');
                     push_indent(&mut out, cmd.indent, opts);
                     col = cmd.indent;
+                    comment_waiting = false;
                 }
             }
         }

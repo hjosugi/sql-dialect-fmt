@@ -1,0 +1,164 @@
+//! Formatting must never change what SQL means: no statement is cut in two, no `;` is invented
+//! where it would matter, and comments stay with the code they were written on.
+
+use sql_dialect_fmt_formatter::{format, format_range, format_with_diagnostics, FormatOptions};
+use sql_dialect_fmt_syntax::Dialect;
+
+fn fmt(source: &str) -> String {
+    format(source, &FormatOptions::default())
+}
+
+/// Formats once, checks a second pass changes nothing, and returns the result.
+fn stable(source: &str) -> String {
+    let once = fmt(source);
+    assert_eq!(fmt(&once), once, "not idempotent for {source:?}");
+    once
+}
+
+/// The source cannot be split safely: it stays as written and says why.
+fn assert_left_alone(source: &str, dialect: Dialect) {
+    let result = format_with_diagnostics(source, &FormatOptions::default().with_dialect(dialect));
+    assert_eq!(result.formatted, source);
+    assert!(
+        !result.parse_errors.is_empty(),
+        "no diagnostic for {source:?}"
+    );
+}
+
+#[test]
+fn a_mistyped_clause_is_not_cut_off_its_statement() {
+    for dialect in [Dialect::Snowflake, Dialect::Databricks] {
+        for source in [
+            "update mart.orders set status = 'void' wehre order_id in (101, 102);",
+            "delete from t wher id = 1;",
+            "begin update t set a = 1 wehre id = 1; end;",
+        ] {
+            assert_left_alone(source, dialect);
+        }
+    }
+}
+
+#[test]
+fn like_escape_and_collate_belong_to_their_condition() {
+    assert_eq!(
+        stable("delete from u where email not like 'test!_%' escape '!';"),
+        "DELETE FROM u\nWHERE email NOT LIKE 'test!_%' ESCAPE '!';\n"
+    );
+    assert_eq!(
+        stable("select * from t where name = 'bob' collate 'en-ci' order by name collate 'en';"),
+        "SELECT\n  *\nFROM t\nWHERE name = 'bob' COLLATE 'en-ci'\nORDER BY name COLLATE 'en';\n"
+    );
+}
+
+#[test]
+fn no_semicolon_is_invented_between_statements() {
+    assert_eq!(stable("select 1\nselect 2"), "SELECT\n  1\nSELECT\n  2;\n");
+    assert_eq!(
+        stable("delete from t\n-- fmt: off\nwhere id = 1\n-- fmt: on\n"),
+        "DELETE FROM t\n-- fmt: off\nwhere id = 1\n-- fmt: on\n"
+    );
+}
+
+#[test]
+fn a_sql_function_body_stays_an_expression() {
+    let out = stable("create function f(x int) returns int as $$ x + 1 $$;");
+    assert!(out.contains("$$\nx + 1\n$$;"), "{out}");
+}
+
+#[test]
+fn a_dbt_model_is_left_unterminated() {
+    assert_eq!(
+        stable("{{ config(materialized='table') }}\nselect a from {{ ref('orders') }}\n"),
+        "{{ config(materialized='table') }}\nSELECT\n  a\nFROM {{ ref('orders') }}\n"
+    );
+}
+
+#[test]
+fn an_unclosed_bracket_gets_no_semicolon_inside_it() {
+    let source = "create stage s\n  directory = (\n";
+    assert!(!stable(source).contains("(;"));
+}
+
+#[test]
+fn comments_stay_where_they_were_written() {
+    for (source, expected) in [
+        (
+            "select a from t; -- keep\nselect b from u -- last\n",
+            "SELECT\n  a\nFROM t; -- keep\nSELECT\n  b\nFROM u; -- last\n",
+        ),
+        (
+            "select 1 -- one\n;\nselect 2;\n",
+            "SELECT\n  1; -- one\nSELECT\n  2;\n",
+        ),
+        (
+            "select a -- one\n, -- two\nb from u;",
+            "SELECT\n  a, -- one\n  -- two\n  b\nFROM u;\n",
+        ),
+        (
+            "select case when a then 'b' else\n /* c */ 'small' end as x from t;",
+            "SELECT\n  CASE WHEN a THEN 'b' ELSE /* c */ 'small' END AS x\nFROM t;\n",
+        ),
+    ] {
+        assert_eq!(stable(source), expected);
+    }
+}
+
+#[test]
+fn a_comment_is_neither_merged_nor_repeated() {
+    for source in [
+        "create table t (\n  id int, -- pk\n  -- old int\n);\n",
+        "    ; -- first\n-- second\nselect 1;\n",
+        "copy into raw.t from -- c\n @s3_stage pattern = 'x';\n",
+        "select 1;\nUPDATE t SET a = 1 WHERE id = 5 -- fmt: off\n\ncommit -- note\n",
+    ] {
+        let out = stable(source);
+        for comment in source.lines().filter_map(|line| line.split_once("--")) {
+            let comment = format!("--{}", comment.1);
+            assert_eq!(
+                out.matches(comment.trim_end()).count(),
+                1,
+                "{comment:?} in {out:?}"
+            );
+        }
+        assert!(
+            out.lines().all(|line| line.matches("--").count() <= 1),
+            "{out:?}"
+        );
+    }
+}
+
+fn apply_range(source: &str, needle: &str, options: &FormatOptions) -> String {
+    let at = source.find(needle).expect("needle in source");
+    let mut applied = source.to_string();
+    if let Some(edit) = format_range(source, at..at + needle.len(), options) {
+        applied.replace_range(edit.range, &edit.new_text);
+    }
+    applied
+}
+
+#[test]
+fn formatting_a_selection_reflows_its_whole_statement() {
+    let options = FormatOptions::default();
+    let source = "select o.id\nfrom o\nwhere o.id in (\n  select id from refunds\n);\n";
+    let out = apply_range(source, "select id from refunds", &options);
+    assert_eq!(out.matches(';').count(), 1, "{out}");
+    // Selecting a condition must not leave a second `;` behind.
+    let source = "select a from t where active = 1;";
+    let out = apply_range(source, "active = 1", &options);
+    assert_eq!(out, "SELECT\n  a\nFROM t\nWHERE active = 1;");
+}
+
+#[test]
+fn formatting_a_selection_keeps_what_follows_it() {
+    let options = FormatOptions::default();
+    let source = "select 1 -- note\n; delete from t;\n";
+    let out = apply_range(source, "select 1", &options);
+    assert!(
+        out.lines().any(|line| line.trim() == "delete from t;"),
+        "{out}"
+    );
+    let dbt = "select a from {{ ref('x') }}";
+    assert!(!apply_range(dbt, "select a", &options).contains(';'));
+    let off = "-- fmt: off\nselect    a from t;\n-- fmt: on\n";
+    assert_eq!(apply_range(off, "select", &options), off);
+}
