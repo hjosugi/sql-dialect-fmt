@@ -31,6 +31,10 @@ case "$target" in
         require_env AZURE_CLIENT_ID
         require_env AZURE_TENANT_ID
         ;;
+      oidc)
+        # GitHub sets this only for jobs that are allowed to request an OIDC token.
+        require_env ACTIONS_ID_TOKEN_REQUEST_URL
+        ;;
       *)
         echo "::error::unsupported VSCE_AUTH_MODE: ${VSCE_AUTH_MODE}" >&2
         exit 2

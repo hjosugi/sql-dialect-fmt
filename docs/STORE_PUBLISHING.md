@@ -15,8 +15,15 @@ The validated output is `target/dist/sql-dialect-fmt-v<version>.vsix`.
 
 ## Repository configuration
 
-Use one Marketplace authentication mode:
+Use one Marketplace authentication mode. Azure DevOps retires global personal access tokens on
+**2027-01-27**, after which the PAT mode stops working.
 
+- Trusted Publishing (recommended; no stored secret, no Azure resources): on the
+  [publisher management page](https://marketplace.visualstudio.com/manage), open the
+  `sql-dialect-fmt` publisher, choose **Trusted Publishing**, and create a policy with repository
+  owner `hjosugi`, repository `sql-dialect-fmt`, workflow `release.yml`, and an empty environment.
+  Add a second policy for `extensions.yml` if manual publishing is needed. Then run
+  `./scripts/configure-extension-publishing.sh --repo hjosugi/sql-dialect-fmt --vscode-auth oidc`.
 - PAT: set secret `VSCE_PAT` and variable `VSCE_AUTH_MODE=pat`.
 - Azure identity: set variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, optional
   `AZURE_SUBSCRIPTION_ID`, and `VSCE_AUTH_MODE=azure`.

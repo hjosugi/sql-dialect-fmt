@@ -9,7 +9,6 @@ edition = "2021"
 rust-version = "1.94"
 license = "0BSD"
 repository = "https://github.com/hjosugi/sql-dialect-fmt"
-homepage = "https://github.com/hjosugi/sql-dialect-fmt"
 readme = "README.md"
 authors = ["sql-dialect-fmt contributors"]
 keywords = ["snowflake", "sql", "formatter", "parser"]
@@ -25,8 +24,6 @@ sql-dialect-fmt-lexer = { path = "crates/sql-dialect-fmt-lexer", version = "1.29
 sql-dialect-fmt-lint = { path = "crates/sql-dialect-fmt-lint", version = "1.29.2" }
 sql-dialect-fmt-parser = { path = "crates/sql-dialect-fmt-parser", version = "1.29.2" }
 sql-dialect-fmt-syntax = { path = "crates/sql-dialect-fmt-syntax", version = "1.29.2" }
-sql-dialect-fmt-test-fixtures = { path = "crates/sql-dialect-fmt-test-fixtures", version = "1.29.2" }
-sql-dialect-fmt-test-support = { path = "crates/sql-dialect-fmt-test-support", version = "1.29.2" }
 sql-dialect-fmt-text = { path = "crates/sql-dialect-fmt-text", version = "1.29.2" }
 
 # Optimize release builds for the "fast by default" goal.

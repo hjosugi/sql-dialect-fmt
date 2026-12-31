@@ -3,10 +3,13 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/configure-extension-publishing.sh [--repo owner/name] [--vscode-auth pat|azure] [--no-auto] [--dry-run]
+usage: scripts/configure-extension-publishing.sh [--repo owner/name] [--vscode-auth oidc|pat|azure] [--no-auto] [--dry-run]
 
 Configures GitHub repository variables/secrets for VS Code Marketplace publishing.
 The Marketplace publisher, first listing, and identity authorization must already exist.
+
+OIDC mode (Marketplace Trusted Publishing) needs no environment: create a Trusted Publishing
+policy for the workflow on the publisher management page first.
 
 PAT mode environment:
   VSCE_PAT
@@ -35,7 +38,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$vscode_auth" in
-  pat|azure) ;;
+  oidc|pat|azure) ;;
   *) echo "unsupported --vscode-auth: $vscode_auth" >&2; exit 2 ;;
 esac
 
