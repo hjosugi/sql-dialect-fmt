@@ -9,6 +9,26 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- VS Code: formatting no longer removes the blank lines between statements. An unset
+  `sqlDialectFmt.linesBetweenQueries` reached the formatter as `0`.
+- VS Code: a document's language mode (PostgreSQL, MySQL, …) picks the dialect again when
+  `sqlDialectFmt.dialect` is unset.
+- VS Code: in language server mode, `sql-dialect-fmt.toml` is applied again. Settings left at their
+  default were sent to the server and overrode the project's file.
+- VS Code: a language server that never answers is stopped after 10 seconds and the bundled
+  formatter takes over, instead of leaving documents with no formatter until the window reloads.
+- VS Code: turning the language server off or changing its path no longer logs
+  `Sending notification workspace/didChangeConfiguration failed`.
+- Language server: a `$/cancelRequest` (or any request) arriving between `shutdown` and `exit` no
+  longer makes the server exit with an error.
+
+### Changed
+
+- VS Code: a running language server restarts when a setting it was given changes.
+- Releases can publish to the VS Code Marketplace with Trusted Publishing (`VSCE_AUTH_MODE=oidc`).
+
 ## [1.29.2] - 2026-12-31
 
 ### Fixed

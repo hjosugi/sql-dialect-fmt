@@ -56,7 +56,7 @@ To make it the default formatter for these files, add to your settings:
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `sqlDialectFmt.dialect` | `snowflake` | SQL dialect (`snowflake` or `databricks`). |
+| `sqlDialectFmt.dialect` | unset | SQL dialect. Unset follows each document's language mode (`.sql` files are Snowflake). |
 | `sqlDialectFmt.lineWidth` | `80` | Target line width before wrapping. |
 | `sqlDialectFmt.useEditorIndentation` | `true` | Use the active editor's `tabSize`. |
 | `sqlDialectFmt.indentWidth` | `2` | Spaces per indent level when editor indentation is disabled. |
@@ -85,14 +85,15 @@ opt-in and off by default:
    `sqlDialectFmt.lsp.path` at it.
 
 While the server is running it also serves **Format Document** / **Format Selection** / format on
-save (layering the nearest `sql-dialect-fmt.toml` under your editor settings), and the built-in
+save (layering the nearest `sql-dialect-fmt.toml` under the settings you have set), and the built-in
 WebAssembly formatter is unregistered so the two never compete. If the server is enabled but the
 binary is missing or fails to start, the extension logs the reason to the **sql-dialect-fmt**
 output channel and quietly keeps the bundled WebAssembly formatter — installing the binary is
 never required for the extension to work.
 
-The `sqlDialectFmt.*` settings are forwarded to the server, which additionally honors the
-`sqlDialectFmt.lint.*` toggles for individual diagnostics. Like the bundled formatter, the server
+The `sqlDialectFmt.*` settings you set are forwarded to the server, which restarts when one of them
+changes; settings left at their default do not override `sql-dialect-fmt.toml`. The server also
+honors the `sqlDialectFmt.lint.*` toggles for individual diagnostics. Like the bundled formatter, the server
 is a local process speaking LSP over stdio; it never touches the network.
 
 ## Use

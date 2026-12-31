@@ -130,7 +130,7 @@
             "trino"
           ],
           "default": "snowflake",
-          "markdownDescription": "SQL dialect used when formatting `snowflake-sql` documents. Aliases such as `oracle`, `tsql`, `postgres`, and `presto` are accepted."
+          "markdownDescription": "SQL dialect. Leave unset to follow each document's language mode (`.sql` files are Snowflake). Aliases such as `oracle`, `tsql`, `postgres`, and `presto` are accepted."
         },
         "sqlDialectFmt.lineWidth": {
           "type": "integer",
@@ -249,12 +249,14 @@
           "description": "Place the statement-terminating semicolon on its own line."
         },
         "sqlDialectFmt.linesBetweenQueries": {
-          "type": "integer",
+          "type": ["integer", "null"],
+          "default": null,
           "minimum": 0,
           "markdownDescription": "Force this many blank lines between top-level statements. Leave unset to preserve the author's grouping."
         },
         "sqlDialectFmt.expressionWidth": {
-          "type": "integer",
+          "type": ["integer", "null"],
+          "default": null,
           "minimum": 1,
           "markdownDescription": "Flat width cap for parenthesized lists before they wrap. Leave unset to use `sqlDialectFmt.lineWidth`."
         },

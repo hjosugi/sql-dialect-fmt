@@ -3,18 +3,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { FORMATTER_DEFAULTS, readFormatterOptions } = require("../src/config");
-
-function config(values = {}) {
-  return {
-    get(key, fallback) {
-      return Object.hasOwn(values, key) ? values[key] : fallback;
-    },
-    inspect(key) {
-      return Object.hasOwn(values, key) ? { workspaceValue: values[key] } : {};
-    },
-  };
-}
+const {
+  FORMATTER_DEFAULTS,
+  readExplicitSettings,
+  readFormatterOptions,
+} = require("../src/config");
+const config = require("./vscode-config");
 
 test("defaults are conventional and editor indentation wins", () => {
   assert.deepEqual(readFormatterOptions(config(), { tabSize: 4, insertSpaces: true }), {
@@ -90,4 +84,26 @@ test("legacy uppercase setting remains compatible until keywordCase is explicitl
     readFormatterOptions(config({ uppercaseKeywords: false, keywordCase: "lower" })).keywordCase,
     "lower",
   );
+});
+
+test("an unset optional number stays unset instead of becoming zero", () => {
+  for (const values of [{}, { linesBetweenQueries: null, expressionWidth: null }]) {
+    const options = readFormatterOptions(config(values));
+    assert.equal(options.linesBetweenQueries, null);
+    assert.equal(options.expressionWidth, null);
+  }
+  assert.equal(readFormatterOptions(config({ linesBetweenQueries: 0 })).linesBetweenQueries, 0);
+});
+
+test("the language server is only told what the user set", () => {
+  assert.deepEqual(readExplicitSettings(config()), {});
+  assert.deepEqual(
+    readExplicitSettings(
+      config({ keywordCase: "lower", lint: { selectStar: false }, useEditorIndentation: false }),
+    ),
+    { keywordCase: "lower", lint: { selectStar: false }, useEditorIndentation: false },
+  );
+  assert.deepEqual(readExplicitSettings(config({ uppercaseKeywords: false })), {
+    keywordCase: "preserve",
+  });
 });

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Formatting no longer removes the blank lines between statements.
+- A document's language mode (PostgreSQL, MySQL, …) picks the dialect again when
+  `sqlDialectFmt.dialect` is unset.
+- With the language server, `sql-dialect-fmt.toml` is applied again; only the settings you set
+  yourself override it.
+- A language server that never answers is stopped after 10 seconds and the bundled formatter takes
+  over.
+- Turning the language server off or changing its path no longer logs an error.
+
+Releases 1.23.0 to 1.29.2 are listed in the
+[project changelog](https://github.com/hjosugi/sql-dialect-fmt/blob/main/CHANGELOG.md).
+
 ## 1.22.1
 
 - Preserved non-space control characters inside quoted SQL tokens in the bundled Wasm formatter.

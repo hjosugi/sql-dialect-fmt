@@ -5,6 +5,8 @@ const Module = require("node:module");
 const path = require("node:path");
 const test = require("node:test");
 
+const vscodeConfig = require("./vscode-config");
+
 const EDITORS_DIR = path.resolve(__dirname, "..");
 
 function harness() {
@@ -15,6 +17,7 @@ function harness() {
   const clients = [];
   let configurationListener;
   let failNextStart = false;
+  let hangNextStart = false;
 
   class Disposable {
     constructor(dispose = () => {}) {
@@ -36,6 +39,9 @@ function harness() {
     constructor(_id, _name, _serverOptions, clientOptions) {
       // The real client throws on its first log line when handed a plain output channel.
       assert.equal(typeof clientOptions.outputChannel.info, "function", "not a log output channel");
+      // The library's configuration sync races the shutdown that an `lsp.*` change triggers.
+      assert.equal(clientOptions.synchronize, undefined);
+      this.clientOptions = clientOptions;
       this.started = false;
       this.disposed = false;
       this.stopped = false;
@@ -43,10 +49,16 @@ function harness() {
     }
 
     async start() {
+      if (hangNextStart) {
+        hangNextStart = false;
+        this.serverProcess = { kill: () => (this.killed = true) };
+        await new Promise(() => {}); // Never answers `initialize`.
+      }
       if (failNextStart) {
         failNextStart = false;
         throw new Error("synthetic startup failure");
       }
+      this.initializationOptions = this.clientOptions.initializationOptions();
       this.started = true;
     }
 
@@ -63,14 +75,7 @@ function harness() {
     Disposable,
     workspace: {
       getConfiguration() {
-        return {
-          get(key, fallback) {
-            return Object.hasOwn(settings, key) ? settings[key] : fallback;
-          },
-          inspect(key) {
-            return Object.hasOwn(settings, key) ? { workspaceValue: settings[key] } : {};
-          },
-        };
+        return vscodeConfig(settings);
       },
       onDidChangeConfiguration(listener) {
         configurationListener = listener;
@@ -115,13 +120,19 @@ function harness() {
     failStart() {
       failNextStart = true;
     },
+    hangStart() {
+      hangNextStart = true;
+    },
     languageclient,
     logs,
     rangeProviders,
     settings,
-    triggerConfigurationChange() {
+    triggerConfigurationChange(key = "lsp.enabled") {
       assert.ok(configurationListener, "extension did not register a configuration listener");
-      configurationListener({ affectsConfiguration: () => true });
+      const changed = `sqlDialectFmt.${key}.`;
+      configurationListener({
+        affectsConfiguration: (section) => changed.startsWith(`${section}.`),
+      });
     },
     vscode,
   };
@@ -204,4 +215,119 @@ test("extension serializes Wasm/LSP transitions and falls back after startup fai
   } finally {
     Module._load = originalLoad;
   }
+});
+
+async function withExtension(run) {
+  const mock = harness();
+  const originalLoad = Module._load;
+  Module._load = function load(request, parent, isMain) {
+    if (request === "vscode") {
+      return mock.vscode;
+    }
+    if (request === "vscode-languageclient/node") {
+      return mock.languageclient;
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const extensionPath = path.join(EDITORS_DIR, "extension.js");
+    delete require.cache[require.resolve(extensionPath)];
+    const extension = require(extensionPath);
+    const context = {
+      subscriptions: [],
+      asAbsolutePath: (relativePath) => path.join(EDITORS_DIR, relativePath),
+    };
+    await run(mock, extension, context);
+    await extension.deactivate();
+    for (const subscription of context.subscriptions) {
+      subscription.dispose();
+    }
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+const settle = async () => {
+  for (let turn = 0; turn < 20; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+test("a running server is restarted only when a setting it was given changes", async () => {
+  await withExtension(async (mock, extension, context) => {
+    mock.settings["lsp.enabled"] = true;
+    extension.activate(context);
+    await waitFor(() => mock.clients[0]?.started, "language client did not start");
+    assert.deepEqual(mock.clients[0].initializationOptions, { sqlDialectFmt: {} });
+
+    mock.triggerConfigurationChange("lineWidth"); // Changed event, same effective settings.
+    await settle();
+    assert.equal(mock.clients.length, 1);
+
+    mock.settings.lineWidth = 120;
+    mock.triggerConfigurationChange("lineWidth");
+    mock.triggerConfigurationChange("lineWidth");
+    await waitFor(() => mock.clients[1]?.started, "new settings did not restart the server");
+    await settle();
+    assert.equal(mock.clients.length, 2, "the second event had nothing left to apply");
+    assert.ok(mock.clients[0].disposed);
+    assert.deepEqual(mock.clients[1].initializationOptions, { sqlDialectFmt: { lineWidth: 120 } });
+  });
+});
+
+test("an unrelated setting does not retry a server that is not running", async () => {
+  await withExtension(async (mock, extension, context) => {
+    mock.settings["lsp.enabled"] = true;
+    mock.failStart();
+    extension.activate(context);
+    await waitFor(() => mock.clients[0]?.disposed, "failed client was not disposed");
+    const logged = mock.logs.length;
+
+    mock.settings.lineWidth = 120;
+    mock.triggerConfigurationChange("lineWidth");
+    await settle();
+    assert.equal(mock.clients.length, 1);
+    assert.equal(mock.logs.length, logged);
+  });
+});
+
+test("deactivating while the server is starting still stops it", async () => {
+  await withExtension(async (mock, extension, context) => {
+    mock.settings["lsp.enabled"] = true;
+    extension.activate(context);
+    await extension.deactivate();
+    assert.equal(mock.clients.length, 1);
+    assert.ok(mock.clients[0].disposed, "the server was left running");
+  });
+});
+
+test("a server that never answers is killed and formatting falls back", async (t) => {
+  // Node's mock timers are still experimental and print a warning, so capture the one timer here.
+  const realSetTimeout = global.setTimeout;
+  let expire;
+  global.setTimeout = (callback, milliseconds) => {
+    if (milliseconds === 10_000) {
+      expire = callback;
+      return undefined;
+    }
+    return realSetTimeout(callback, milliseconds);
+  };
+  t.after(() => {
+    global.setTimeout = realSetTimeout;
+  });
+  await withExtension(async (mock, extension, context) => {
+    mock.settings["lsp.enabled"] = true;
+    mock.hangStart();
+    extension.activate(context);
+    await settle();
+    assert.equal(mock.documentProviders.length, 0);
+
+    expire();
+    await waitFor(() => mock.documentProviders.length === 1, "no formatter after the timeout");
+    assert.ok(mock.clients[0].killed, "the hung server was left running");
+    assert.ok(mock.logs.some((line) => line.includes("no answer within 10 seconds")));
+
+    mock.triggerConfigurationChange("lsp.path");
+    await waitFor(() => mock.clients[1]?.started, "later changes are still held up");
+  });
 });

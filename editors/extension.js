@@ -18,7 +18,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { readFormatterOptions } = require("./src/config");
+const { isExplicit, readExplicitSettings, readFormatterOptions } = require("./src/config");
 const { formatText, resetWasm } = require("./src/wasm-formatter");
 
 /** Canonical dialect -> VS Code language id. `.sql` stays `snowflake-sql` (the default). */
@@ -50,8 +50,14 @@ const FORMATTER_LANGUAGES = Object.freeze(Object.values(DIALECT_LANGUAGES));
 const DIALECT_BY_LANGUAGE = Object.freeze(
   Object.fromEntries(Object.entries(DIALECT_LANGUAGES).map(([dialect, id]) => [id, dialect])),
 );
+// Any scheme on purpose (files, untitled, diffs, virtual workspaces); VS Code logs a notice for a
+// selector that leaves it out.
+const DOCUMENT_SELECTOR = Object.freeze(
+  FORMATTER_LANGUAGES.map((language) => Object.freeze({ scheme: "*", language })),
+);
 const CONFIG_SECTION = "sqlDialectFmt";
 const SERVER_BINARY_NAME = "sql-dialect-fmt-lsp";
+const SERVER_START_TIMEOUT_MS = 10_000;
 
 // Client-mode state: either the WebAssembly formatter providers are registered, or the language
 // server client is running — never both. Transitions are serialized through `modeTransition`.
@@ -59,6 +65,7 @@ let outputChannel = null;
 let lspClient = null;
 let wasmProviderRegistrations = [];
 let modeTransition = Promise.resolve();
+let serverSettings = ""; // What the running server was started with.
 
 function activate(context) {
   // vscode-languageclient logs through `info`/`warn`/`error`, which only a log channel has.
@@ -76,8 +83,8 @@ function activate(context) {
       scheduleModeSync(context),
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration(`${CONFIG_SECTION}.lsp`)) {
-        scheduleModeSync(context);
+      if (event.affectsConfiguration(CONFIG_SECTION)) {
+        scheduleModeSync(context, event.affectsConfiguration(`${CONFIG_SECTION}.lsp`));
       }
     }),
   );
@@ -86,15 +93,14 @@ function activate(context) {
 
 function deactivate() {
   resetWasm();
-  const client = lspClient;
-  lspClient = null;
-  return client ? client.stop() : undefined;
+  // Queued behind any transition in flight, so a server that is still starting is not left behind.
+  return modeTransition.then(stopLspClient);
 }
 
 /** Queue a (re)evaluation of the formatter/LSP mode; transitions run one at a time. */
-function scheduleModeSync(context) {
+function scheduleModeSync(context, restart = true) {
   modeTransition = modeTransition
-    .then(() => applyMode(context))
+    .then(() => applyMode(context, restart))
     .catch((error) => log(`failed to apply the sqlDialectFmt.lsp settings: ${messageOf(error)}`));
   return modeTransition;
 }
@@ -103,14 +109,18 @@ function scheduleModeSync(context) {
  * Reconcile the runtime with the `sqlDialectFmt.lsp.*` settings: start the language server when
  * it is enabled and its binary exists, otherwise fall back to the bundled WebAssembly formatter.
  */
-async function applyMode(context) {
+async function applyMode(context, restart) {
+  // The server reads its settings once, when it starts. Outside `sqlDialectFmt.lsp`, a change
+  // only matters to a running server whose settings it actually alters.
+  if (!restart && (!lspClient || serverSettings === JSON.stringify(serverSettingsSnapshot()))) {
+    return;
+  }
+
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const command = config.get("lsp.enabled", false) === true ? resolveServerCommand(config) : null;
 
-  // The server (re)start below is not conditional on the command changing; a same-path restart
-  // only happens when a `sqlDialectFmt.lsp` setting was edited, where reloading is what users
-  // expect. Everything else (`sqlDialectFmt.lineWidth`, …) flows through `synchronize` without
-  // restarting.
+  // Restarting even when the command is unchanged is what users expect after editing a
+  // `sqlDialectFmt.lsp` setting or rebuilding the binary.
   await stopLspClient();
   if (command && (await startLspClient(context, command))) {
     disposeWasmProviders();
@@ -162,13 +172,20 @@ async function startLspClient(context, command) {
   const serverOptions = { command, args: [] };
   const health = { initialized: false };
   const clientOptions = {
-    documentSelector: FORMATTER_LANGUAGES.map((language) => ({ language })),
+    documentSelector: [...DOCUMENT_SELECTOR],
     outputChannel,
     revealOutputChannelOn: languageclient.RevealOutputChannelOn.Never,
-    initializationOptions: () => ({ [CONFIG_SECTION]: serverSettingsSnapshot() }),
-    synchronize: { configurationSection: CONFIG_SECTION },
+    // No `synchronize.configurationSection`: its notification races the shutdown that an
+    // `lsp.*` change triggers, and the server cannot unset a setting from it anyway.
+    initializationOptions: () => {
+      const settings = serverSettingsSnapshot();
+      serverSettings = JSON.stringify(settings);
+      return { [CONFIG_SECTION]: settings };
+    },
     initializationFailedHandler: (error) => {
-      log(`language server initialization failed: ${messageOf(error)}`);
+      if (!health.abandoned) {
+        log(`language server initialization failed: ${messageOf(error)}`);
+      }
       return false;
     },
     errorHandler: makeErrorHandler(context, languageclient, health),
@@ -181,13 +198,16 @@ async function startLspClient(context, command) {
   );
 
   try {
-    await client.start();
+    await startWithin(client, SERVER_START_TIMEOUT_MS);
     health.initialized = true;
   } catch (error) {
+    health.abandoned = true;
     log(
       `could not start "${command}" (${messageOf(error)}); ` +
         "falling back to the bundled WebAssembly formatter.",
     );
+    // A program that never answered is still running, and a starting client cannot be stopped.
+    client.serverProcess?.kill();
     try {
       await client.dispose();
     } catch {
@@ -198,6 +218,25 @@ async function startLspClient(context, command) {
   lspClient = client;
   log(`language server started: ${command}`);
   return true;
+}
+
+/**
+ * `client.start()` waits forever on a program that never answers `initialize`, which would leave
+ * no formatter at all and hold up every later mode change.
+ */
+async function startWithin(client, milliseconds) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`no answer within ${milliseconds / 1000} seconds`)),
+      milliseconds,
+    );
+  });
+  try {
+    await Promise.race([client.start(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -224,6 +263,10 @@ function makeErrorHandler(context, languageclient, health) {
       return { action: languageclient.ErrorAction.Continue, handled: true };
     },
     closed() {
+      if (health.abandoned) {
+        // `startLspClient` already logged why and is falling back.
+        return { action: languageclient.CloseAction.DoNotRestart, handled: true };
+      }
       if (!health.initialized) {
         // The server never completed a handshake; restarting the same broken binary would loop.
         return giveUp("the language server exited before finishing the initialize handshake");
@@ -249,17 +292,13 @@ async function stopLspClient() {
     await client.dispose();
   } catch (error) {
     log(`error while stopping the language server: ${messageOf(error)}`);
+    client.serverProcess?.kill();
   }
 }
 
 /** Settings snapshot forwarded to the server (`initializationOptions`, nested per its schema). */
 function serverSettingsSnapshot() {
-  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  return {
-    ...readFormatterOptions(config),
-    useEditorIndentation: config.get("useEditorIndentation", true) !== false,
-    lint: config.get("lint", {}),
-  };
+  return readExplicitSettings(vscode.workspace.getConfiguration(CONFIG_SECTION));
 }
 
 /** Register the WebAssembly document/range formatters unless they are already registered. */
@@ -267,7 +306,7 @@ function ensureWasmProviders(context) {
   if (wasmProviderRegistrations.length > 0) {
     return;
   }
-  const selector = FORMATTER_LANGUAGES.map((language) => ({ language }));
+  const selector = [...DOCUMENT_SELECTOR];
   wasmProviderRegistrations = [
     vscode.languages.registerDocumentFormattingEditProvider(selector, {
       provideDocumentFormattingEdits(document, options) {
@@ -392,7 +431,7 @@ async function formatRange(context, document, range, editorOptions) {
 function readOptions(editorOptions, languageId) {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const options = readFormatterOptions(config, editorOptions);
-  if (config.get("dialect") === undefined && languageId) {
+  if (!isExplicit(config, "dialect") && languageId) {
     const dialect = DIALECT_BY_LANGUAGE[languageId];
     if (dialect) {
       options.dialect = dialect;

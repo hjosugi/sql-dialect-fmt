@@ -50,7 +50,7 @@ Visual Studio Code 用の Snowflake SQL 構文ハイライト**とフォーマ�
 
 | 設定 | デフォルト | 説明 |
 | --- | --- | --- |
-| `sqlDialectFmt.dialect` | `snowflake` | SQLダイアレクト（`snowflake` または `databricks`）。 |
+| `sqlDialectFmt.dialect` | 未設定 | SQLダイアレクト。未設定なら文書の言語モードに従う（`.sql` は Snowflake）。 |
 | `sqlDialectFmt.lineWidth` | `80` | 折り返し前の目標行幅。 |
 | `sqlDialectFmt.useEditorIndentation` | `true` | active editor の `tabSize` を使う。 |
 | `sqlDialectFmt.indentWidth` | `2` | editor indentation を無効にした場合のスペース数。 |
@@ -76,14 +76,15 @@ Lint 診断、ホバードキュメント、補完、セマンティックハイ
    `sqlDialectFmt.lsp.path` でパスを指定してください。
 
 サーバーの実行中は **Format Document** / **Format Selection** / 保存時フォーマットもサーバーが
-担当し（最寄りの `sql-dialect-fmt.toml` をエディタ設定の下にレイヤーします）、内蔵の
+担当し（最寄りの `sql-dialect-fmt.toml` に、自分で指定した設定を重ねます）、内蔵の
 WebAssembly フォーマッタは登録解除されるため、両者が競合することはありません。サーバーを
 有効にしてもバイナリが見つからない、または起動に失敗した場合、拡張機能は理由を
 **sql-dialect-fmt** 出力チャンネルに記録し、バンドルされた WebAssembly フォーマッタに静かに
 フォールバックします — 拡張機能が動作するためにバイナリのインストールが必須になることは
 ありません。
 
-`sqlDialectFmt.*` 設定はサーバーに転送され、サーバーは個別の診断を切り替える
+自分で指定した `sqlDialectFmt.*` 設定はサーバーに転送され、変更するとサーバーは再起動します。
+既定値のままの項目は `sql-dialect-fmt.toml` を上書きしません。サーバーは個別の診断を切り替える
 `sqlDialectFmt.lint.*` 設定も受け付けます。バンドルされたフォーマッタと同様に、サーバーは
 stdio 上で LSP を話すローカルプロセスであり、ネットワークには一切アクセスしません。
 

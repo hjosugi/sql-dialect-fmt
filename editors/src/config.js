@@ -66,6 +66,42 @@ const FORMATTER_DEFAULTS = Object.freeze({
   expressionWidth: null,
 });
 
+const EXPLICIT_SCOPES = Object.freeze([
+  "globalValue",
+  "workspaceValue",
+  "workspaceFolderValue",
+  "globalLanguageValue",
+  "workspaceLanguageValue",
+  "workspaceFolderLanguageValue",
+]);
+
+// `get()` falls back to the schema default, so only `inspect()` tells what the user set.
+function isExplicit(config, key) {
+  const inspection = typeof config.inspect === "function" ? config.inspect(key) : null;
+  return inspection
+    ? EXPLICIT_SCOPES.some((scope) => inspection[scope] !== undefined)
+    : config.get(key) !== undefined;
+}
+
+// What the language server should layer over `sql-dialect-fmt.toml`: only what the user set.
+// Sending the schema defaults too would override every project's config file.
+function readExplicitSettings(config) {
+  const options = readFormatterOptions(config);
+  const settings = Object.fromEntries(
+    Object.entries(options).filter(([key]) => isExplicit(config, key)),
+  );
+  // The legacy boolean reaches the server as `keywordCase`.
+  if (isExplicit(config, "uppercaseKeywords")) {
+    settings.keywordCase = options.keywordCase;
+  }
+  for (const key of ["useEditorIndentation", "lint"]) {
+    if (isExplicit(config, key)) {
+      settings[key] = config.get(key);
+    }
+  }
+  return settings;
+}
+
 function readFormatterOptions(config, editorOptions = {}) {
   const configuredIndent = normalizeInteger(
     config.get("indentWidth", FORMATTER_DEFAULTS.indentWidth),
@@ -136,20 +172,7 @@ function readDialect(config) {
 
 function readKeywordCase(config) {
   // Preserve the old boolean setting only when `keywordCase` has not been explicitly configured.
-  // VS Code's inspect() distinguishes a schema default from a user/workspace/language override.
-  const inspection = typeof config.inspect === "function" ? config.inspect("keywordCase") : null;
-  const explicitlyConfigured = inspection
-    ? [
-        "globalValue",
-        "workspaceValue",
-        "workspaceFolderValue",
-        "globalLanguageValue",
-        "workspaceLanguageValue",
-        "workspaceFolderLanguageValue",
-      ].some((key) => inspection[key] !== undefined)
-    : config.get("keywordCase") !== undefined;
-
-  if (!explicitlyConfigured && config.get("uppercaseKeywords", true) === false) {
+  if (!isExplicit(config, "keywordCase") && config.get("uppercaseKeywords", true) === false) {
     return "preserve";
   }
   return enumValue(
@@ -170,11 +193,17 @@ function normalizeInteger(value, fallback) {
 }
 
 function optionalPositiveInteger(value) {
+  if (value === null || value === "") {
+    return null; // `Number()` would turn these into 0.
+  }
   const number = Number(value);
   return Number.isInteger(number) && number > 0 ? number : null;
 }
 
 function optionalNonNegativeInteger(value) {
+  if (value === null || value === "") {
+    return null; // `Number()` would turn these into 0.
+  }
   const number = Number(value);
   return Number.isInteger(number) && number >= 0 ? number : null;
 }
@@ -182,5 +211,7 @@ function optionalNonNegativeInteger(value) {
 module.exports = {
   DIALECTS,
   FORMATTER_DEFAULTS,
+  isExplicit,
+  readExplicitSettings,
   readFormatterOptions,
 };
