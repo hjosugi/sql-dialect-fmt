@@ -212,12 +212,17 @@ impl Comments {
             // bracket at first, for the layouts that write them above it.
             if matches!(kind, R_PAREN | R_BRACKET | R_BRACE) && !pending_leading.is_empty() {
                 if let Some(anchor) = last_significant {
-                    // Those that end the line of the code before stay on it.
+                    // Those that end the line of the code before stay on it, unless a `--`
+                    // comment already ends that line: a second one would take the next.
+                    let ended = comments
+                        .trailing
+                        .get(&anchor)
+                        .is_some_and(|list| list.iter().any(|c| c.is_line));
                     let beside = match anchors {
                         Anchors::Words => pending_leading.len(),
                         Anchors::Tokens => pending_leading
                             .iter()
-                            .take_while(|comment| comment.same_line)
+                            .take_while(|comment| comment.same_line && !(ended && comment.is_line))
                             .count(),
                     };
                     if beside > 0 {

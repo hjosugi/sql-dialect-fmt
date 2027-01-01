@@ -446,3 +446,12 @@ fn an_empty_line_between_two_comments_is_not_added_above_them() {
     );
     stable("S;\n--\n\n--\n;S");
 }
+
+#[test]
+fn two_line_comments_beside_a_comma_and_a_closing_bracket_stay_apart() {
+    for source in ["show --a\n, --b\n]\n", "show --a\n, --b\n)\n"] {
+        let once = format(source, &FormatOptions::default());
+        assert_eq!(format(&once, &FormatOptions::default()), once, "{source:?}");
+        assert!(once.contains(", --b"), "{once:?}");
+    }
+}
