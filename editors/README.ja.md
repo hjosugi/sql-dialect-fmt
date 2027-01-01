@@ -4,40 +4,32 @@
 
 # Snowflake SQL
 
-Visual Studio Code 用の Snowflake SQL 構文ハイライト**とフォーマット**。[sql-dialect-fmt](https://github.com/hjosugi/sql-dialect-fmt) で使用されるのと同じエンジンに基づいています。
+CI の検査と同じ形に SQL を整えます。Snowflake SQL（ほか 20 方言）の整形と構文ハイライトを手元の
+マシンだけで行い、チームの `sql-dialect-fmt.toml` に従います。
 
 ![Snowflake SQL構文ハイライト](https://raw.githubusercontent.com/hjosugi/sql-dialect-fmt/main/editors/images/syntax-highlighting.png)
 
-## 機能
+```sql
+-- 整形前
+select o.id, c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id where o.created_at >= current_date - 7 group by 1, 2;
 
-- ドキュメント・選択範囲のフォーマット（**Format Document** / **Format Selection**）、保存時フォーマット対応
-- オプトイン方式の言語サーバー統合 — 診断、ホバー、補完、セマンティックハイライト、
-  アウトライン、折りたたみ（[言語サーバー](#言語サーバーオプション)を参照）
-- Snowflake SQLキーワードと公式データ型リファレンス準拠の組み込み型（制御構文・定数・
-  Snowflakeスクリプティングのステータス変数を個別スコープでハイライト）
-- 公式関数リファレンス掲載の組み込み関数900個と、UDF向けの汎用関数呼び出しハイライト
-- `CREATE / ALTER / DROP` の対象オブジェクト名をエンティティとしてハイライト
-- Snowflakeスクリプティングと`$$ ... $$`ルーチン本体 — `LANGUAGE SQL`・`EXECUTE IMMEDIATE`・
-  `AS $$` の本体を不透明な文字列ではなくSQLとしてハイライト
-- `LANGUAGE JAVASCRIPT / PYTHON / JAVA / SCALA ... $$ ... $$` ルーチン本体内の
-  ネイティブ JavaScript / Python / Java / Scala ハイライト
-- 行コメント（`--`, `//`）とブロックコメント（`/* ... */`）
-- 文字列、引用識別子、数値リテラル、および演算子
-- 位置変数`$1`、セッション変数`$name`、バインド変数`:name`、および`?`
-- `@stage`、`@~`、`@%table`、および名前空間付きステージ参照
-- `.sql`、`.snowsql`、および`.sfsql`ファイルの関連付け
+-- 整形後
+SELECT
+  o.id,
+  c.name,
+  sum(o.total) AS total
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at >= current_date - 7
+GROUP BY 1, 2;
+```
 
-- **言語ID:** `snowflake-sql`
-- **スコープ名:** `source.snowflake-sql`
-- **ファイルタイプ:** `.sql`、`.snowsql`、`.sfsql`
+## はじめる
 
-## フォーマット
-
-この拡張機能は `snowflake-sql` ドキュメント用のフォーマッタを登録するため、**Format Document**、**Format Selection**、および `"editor.formatOnSave"` がそのまま動作します。CLI/LSP と同じ formatter を WebAssembly として同梱し、完全にローカルで実行します。ネットワークには何も送信されません。
-
-フォーマットは機械的に**ロスレスかつ冪等**です — パースできない入力は変更されずにそのまま通過し、`format(format(x)) == format(x)` が成り立ちます。
-
-これらのファイルのデフォルトフォーマッタにするには、設定に以下を追加してください：
+1. 拡張機能を入れて、`.sql`・`.snowsql`・`.sfsql` のファイルを開きます。
+2. **Format Document**（`Shift+Alt+F`、Linux は `Ctrl+Shift+I`）または **Format Selection** を実行します。
+   選択範囲の整形は、選択が触れる文全体を整えます。
+3. 保存するたびに整形するには、設定に次を追加します。
 
 ```json
 "[snowflake-sql]": {
@@ -46,73 +38,99 @@ Visual Studio Code 用の Snowflake SQL 構文ハイライト**とフォーマ�
 }
 ```
 
-### 設定
+プロジェクト全体をまとめて整えるには、
+[コマンドライン版](https://github.com/hjosugi/sql-dialect-fmt#install)で `sql-dialect-fmt --write .` を実行します。
 
-| 設定 | デフォルト | 説明 |
-| --- | --- | --- |
-| `sqlDialectFmt.dialect` | `snowflake` | SQLダイアレクト（`snowflake` または `databricks`）。 |
-| `sqlDialectFmt.lineWidth` | `80` | 折り返し前の目標行幅。 |
-| `sqlDialectFmt.useEditorIndentation` | `true` | active editor の `tabSize` を使う。 |
-| `sqlDialectFmt.indentWidth` | `2` | editor indentation を無効にした場合のスペース数。 |
-| `sqlDialectFmt.keywordCase` | `upper` | SQL keyword を `upper` / `lower` / `preserve` に統一。 |
-| `sqlDialectFmt.selectItemLayout` | `vertical` | SELECT 項目を縦配置。`auto` なら行幅で判断。 |
-| `sqlDialectFmt.commaStyle` | `trailing` | 折返し時の comma を `trailing` / `leading` から選択。 |
-| `sqlDialectFmt.lineEnding` | `auto` | 入力改行を維持、または `lf` / `crlf` を強制。 |
-| `sqlDialectFmt.lsp.enabled` | `false` | `sql-dialect-fmt-lsp` 言語サーバーへのオプトイン（下記参照）。 |
-| `sqlDialectFmt.lsp.path` | `""` | `sql-dialect-fmt-lsp` のパス。空なら `PATH` から検索。 |
+### チームで書式をそろえる
 
-キーワードと型の単語リストは、`sql-dialect-fmt-highlight`のテスト（`tests/textmate.rs`）によってフォーマッタのレクサー/ハイライターと連動して維持されています。文法がキーワードまたは型としてスコープするすべての単語は、`sql_dialect_fmt_highlight::classify`によって同じように分類されなければならないため、文法はツールチェーンの他の部分から逸脱することはできません。
+プロジェクトの一番上に `sql-dialect-fmt.toml` を置きます。
+
+```toml
+indent_width = 4
+keyword_case = "lower"
+exclude = ["vendor/**"]
+```
+
+このファイルより下の SQL は、書式をこのファイルが決めます。エディタの結果がコマンドラインや CI と同じになります。
+拡張機能の書式設定は使いません（ファイルに `dialect` がないときの `dialect` と、`useEditorIndentation` は除きます）。
+`exclude` に一致するファイルは整形しません。
+
+CI が読むのはプロジェクトのファイルだけで、エディタの言語モードや設定は読みません。Snowflake 以外の
+SQL は、このファイルに `dialect` を書いてください。
+
+## 整形されないとき
+
+意味を変えないと確かめられない箇所は書き換えません。その場所に下線を引き、直るまで**問題**にも出します。
+
+- **構文エラー**があると、ファイル全体をそのまま残します。直すか、その文を書いたまま残します。
+
+  ```sql
+  -- fmt: off
+  select   hand_aligned   from t;
+  -- fmt: on
+  ```
+
+  この 2 行は文の途中にも置けます。そこで文を分けられないときは、文全体を書いたまま残します。
+
+- **整形できないルーチン本体や文**はそこだけを残し、ほかは整形します。
+- **Snowflake ではない場合**は、右下の言語モードをその方言にするか、プロジェクトのファイルか設定で `dialect` を指定します。
+
+## できること
+
+- ドキュメントと選択範囲の整形（CLI と同じエンジン、オフライン）
+- キーワード、データ型、Snowflake の組み込み関数、オブジェクト名、変数（`$1`・`$name`・`:name`・`?`）、
+  ステージ参照（`@stage`・`@~`・`@%table`）のハイライト
+- `$$ ... $$` のルーチン本体を SQL・JavaScript・Python・Java・Scala としてハイライト
+- 任意の[言語サーバー](#言語サーバーオプション)で lint の警告、ホバー、補完、アウトライン
+
+## 設定
+
+下の名前はどれも `sqlDialectFmt.` で始まります。
+
+| 設定 | `sql-dialect-fmt.toml` のキー | 既定値 | 説明 |
+| --- | --- | --- | --- |
+| `dialect` | `dialect` | 空 | SQL 方言。空ならファイルの言語モードに従う（`.sql` は Snowflake）。 |
+| `lineWidth` | `line_width` | `80` | 折り返しの目安にする行幅。 |
+| `indentWidth` | `indent_width` | `2` | 字下げ 1 段の空白の数。 |
+| `useEditorIndentation` | | `false` | エディタの `tabSize` で字下げする（プロジェクトのファイルより優先）。 |
+| `keywordCase` | `keyword_case` | `upper` | キーワードを `upper`・`lower`・`preserve` にする。 |
+| `selectItemLayout` | `select_item_layout` | `vertical` | SELECT の項目を 1 行に 1 つ。`auto` なら行幅で判断。 |
+| `commaStyle` | `comma_style` | `trailing` | 折り返すときのカンマの位置 `trailing`・`leading`。 |
+| `linesBetweenQueries` | `lines_between_queries` | 未設定 | 文の間の空行をこの数にそろえる。未設定なら書いたまま（最大 1 行）。 |
+| `logicalOperatorNewline` | `logical_operator_newline` | `before` | 折り返した行の先頭か末尾に `AND`・`OR` を置く。 |
+| `functionCase` | `function_case` | `preserve` | 関数名の大文字・小文字。 |
+| `dataTypeCase` | `data_type_case` | `preserve` | データ型の大文字・小文字。 |
+| `identifierCase` | `identifier_case` | `preserve` | 引用符のない表名・列名の大文字・小文字。 |
+| `expressionWidth` | `expression_width` | 未設定 | 括弧内の並びがこの幅を超えたら折り返す。 |
+| `denseOperators` | `dense_operators` | `false` | 演算子の前後に空白を入れない。 |
+| `newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` を単独の行に置く。 |
+| `useTabs` | `use_tabs` | `false` | タブで字下げする。 |
+| `lineEnding` | `line_ending` | `auto` | ファイルの改行を保つ。または `lf`・`crlf`。 |
+| `lsp.enabled` | | `false` | 言語サーバー `sql-dialect-fmt-lsp` を使う（下記）。 |
+| `lsp.path` | | `""` | `sql-dialect-fmt-lsp` の場所。空なら `PATH` から探す。 |
+| `lint` | | `{}` | 言語サーバーが出す警告: `enabled`、`deleteWithoutWhere`、`updateWithoutWhere`、`commaJoin`、`selectWildcard`、`orderByOrdinal`、`largeInList`、`largeInListThreshold`、`unsupportedEmbeddedLanguage`。 |
 
 ## 言語サーバー（オプション）
 
-ここまでの機能はすべて外部バイナリなしでそのまま動作します。フォーマット以外の機能 —
-Lint 診断、ホバードキュメント、補完、セマンティックハイライト、ドキュメントシンボル
-（アウトライン）、折りたたみ範囲、入力時フォーマット — については、この拡張機能から
-[`sql-dialect-fmt-lsp`](https://crates.io/crates/sql-dialect-fmt-lsp) 言語サーバーを起動する
-こともできます。これはオプトインで、デフォルトでは無効です：
+整形とハイライトには、ほかに何も要りません。lint の警告、ホバーの説明、補完、セマンティックハイライト、
+アウトライン、折りたたみ、入力中の整形が欲しい場合は、言語サーバー
+[`sql-dialect-fmt-lsp`](https://crates.io/crates/sql-dialect-fmt-lsp) も使えます。
 
-1. サーバーをインストールします：`cargo install sql-dialect-fmt-lsp`。
-2. `"sqlDialectFmt.lsp.enabled": true` を設定します。バイナリが `PATH` 上にない場合は
-   `sqlDialectFmt.lsp.path` でパスを指定してください。
+1. [Rust](https://rustup.rs) を入れて `cargo install sql-dialect-fmt-lsp` を実行します。
+2. `"sqlDialectFmt.lsp.enabled": true` を設定します。`PATH` にない場合は `sqlDialectFmt.lsp.path` で場所を指定します。
 
-サーバーの実行中は **Format Document** / **Format Selection** / 保存時フォーマットもサーバーが
-担当し（最寄りの `sql-dialect-fmt.toml` をエディタ設定の下にレイヤーします）、内蔵の
-WebAssembly フォーマッタは登録解除されるため、両者が競合することはありません。サーバーを
-有効にしてもバイナリが見つからない、または起動に失敗した場合、拡張機能は理由を
-**sql-dialect-fmt** 出力チャンネルに記録し、バンドルされた WebAssembly フォーマッタに静かに
-フォールバックします — 拡張機能が動作するためにバイナリのインストールが必須になることは
-ありません。
+サーバーの実行中は整形もサーバーが受け持ち、上と同じ決まりに従います。書いたまま残した箇所には
+下線が付き、**問題**パネルに並びます。有効にしても見つからない、または起動できない場合は、理由を警告して内蔵の整形を使います。
+`sqlDialectFmt.lint` で警告を個別に切り替えられます。
 
-`sqlDialectFmt.*` 設定はサーバーに転送され、サーバーは個別の診断を切り替える
-`sqlDialectFmt.lint.*` 設定も受け付けます。バンドルされたフォーマッタと同様に、サーバーは
-stdio 上で LSP を話すローカルプロセスであり、ネットワークには一切アクセスしません。
-
-## 使用方法
-
-1. 拡張機能をインストールします。
-2. `.sql`、`.snowsql`、または`.sfsql`ファイルを開きます。
-3. 必要に応じて、**言語モードの変更**を選択し、**Snowflake SQL**を選択します。
-4. **Format Document**（`Shift+Alt+F`）または **Format Selection** を実行します。
-
-この拡張機能は構文ハイライト、言語メタデータ、およびローカルフォーマッタを提供します。SQLをSnowflakeに対して実行したり、アカウントに接続したりすることはありません。CLIフォーマッティングやその他の統合については、[メインプロジェクトのREADME](https://github.com/hjosugi/sql-dialect-fmt#readme)を参照してください。
+この拡張機能は SQL を実行せず、アカウントにも接続しません。
 
 ## プライバシー
 
 この拡張機能は、テレメトリーや分析を実行せず、ネットワークリクエストを行わず、リモートフォーマッティングも行いません。フォーマットはバンドルされた WebAssembly モジュールによってローカルで実行され、SQL がマシンの外に出ることはありません。この拡張機能が提供するのは、静的な言語設定、TextMate文法、ローカルフォーマッタ、そして — オプトインした場合のみ — 同じくマシン上で完結するローカル `sql-dialect-fmt-lsp` プロセスのクライアントです。[プライバシーポリシー](https://github.com/hjosugi/sql-dialect-fmt/blob/main/docs/PRIVACY.md)を参照してください。
 
-## その他のエディタ
-
-このディレクトリには他のエディタ向けの統合もあります。いずれも同じ `sql-dialect-fmt-lsp`
-言語サーバー（`cargo install sql-dialect-fmt-lsp`）で動作します：
-
-- [`nvim/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/nvim) — 小さな Neovim プラグイン：`snowflake-sql` ファイルタイプ、LSP セットアップ、
-  および CLI ベースのフォーマット用 conform.nvim / null-ls レシピ。
-- [`zed/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/zed) — 保留中の Tree-sitter source に依存する Zed integration。
-- [`helix/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/helix) — Helix 用のドキュメント化された `languages.toml` スニペット
-  （プラグインシステムなし）。
-
 ## サポートとソース
 
 - [問題を報告する](https://github.com/hjosugi/sql-dialect-fmt/issues)
-- [ソースコード](https://github.com/hjosugi/sql-dialect-fmt)
+- [ソースコード](https://github.com/hjosugi/sql-dialect-fmt)（[Neovim・Helix・Zed 向けの設定](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors)もここにあります）
 - ライセンス: [0BSD](LICENSE.md)

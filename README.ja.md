@@ -5,15 +5,18 @@
 
 [![CI](https://github.com/hjosugi/sql-dialect-fmt/actions/workflows/ci.yml/badge.svg)](https://github.com/hjosugi/sql-dialect-fmt/actions/workflows/ci.yml)
 
+手で SQL を揃えるのは書くのも読むのも時間がかかり、文の意味を変えうる整形ツールは無いより危険です。
+これを使うと、保存時と CI で同じ形に揃い、解釈できない箇所は書いたまま残して知らせます。
+
 Snowflake SQL と Databricks SQL を中核とする、Rust 製のフォーマッタ＋シンタックスハイライタ。`gofmt` / Prettier / Biome 流の opinionated な整形を目指します。字句解析とハイライトは [`sql-formatter`](https://github.com/sql-formatter-org/sql-formatter) の言語一覧を手本に、BigQuery / ClickHouse / DB2 / DB2 for i / DuckDB / Hive / MariaDB / MySQL / TiDB / N1QL / Oracle PL/SQL / PostgreSQL / Redshift / SingleStoreDB / Spark / SQLite / Transact-SQL / Trino / 標準 SQL を含む 21 方言に方言別ルールで対応します（深い整形品質は Snowflake/Databricks を先行）。
 
-整形は **無破壊・べき等** を機械的に保証します（パースできない入力は無変更で素通し、整形しても有意トークンとコメントは保存、`format(format(x)) == format(x)`）。
+整形は **無破壊・べき等** を機械的に保証します（パースできない入力は無変更で素通し、整形しても有意トークンとコメントは保存、`format(format(x)) == format(x)`）。書いたまま残した箇所は行と理由を必ず知らせるので、一部を飛ばしたファイルが整形済みに見えることはありません。
 
 ## インストール
 
 ```sh
 # crates.io から
-cargo install sql-dialect-fmt --version 1.29.0 --locked
+cargo install sql-dialect-fmt --version 1.29.2 --locked
 
 # このリポジトリから直接（`sql-dialect-fmt` バイナリが入る）
 cargo install --git https://github.com/hjosugi/sql-dialect-fmt sql-dialect-fmt
@@ -33,13 +36,13 @@ brew install sql-dialect-fmt
 CI では同梱の composite action またはコンテナを使えます。
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1
+- uses: hjosugi/sql-dialect-fmt@v1.29.2
   with:
-    args: "sql/**/*.sql"
+    args: "sql/"
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.0 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
 ```
 
 ## 使い方
@@ -47,7 +50,7 @@ docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.0 
 ```sh
 sql-dialect-fmt query.sql                 # 整形して stdout へ
 sql-dialect-fmt --write *.sql             # ファイルをその場で整形
-sql-dialect-fmt --check src/**/*.sql      # 未整形なら非ゼロ終了（CI 向け）
+sql-dialect-fmt --check src/              # 終了コード 1: 未整形、2: 整形できないファイルがある
 sql-dialect-fmt --check --diff query.sql  # 未整形箇所を unified diff で表示
 cat query.sql | sql-dialect-fmt           # stdin → stdout
 cat query.sql | sql-dialect-fmt -         # `-` でも stdin を明示
@@ -58,6 +61,13 @@ sql-dialect-fmt --stdin-filepath src/query.sql < query.sql  # stdin に設定探
 #          --line-ending auto|lf|crlf
 ```
 
+ディレクトリを渡すと、中の `*.sql`・`*.snowsql`・`*.sfsql` が対象になります。構文エラーで整形できない
+ファイルがあると、`--check` と `--write` は終了コード `2` を返すので、CI や hook が黙って通ることは
+ありません。stdout への整形は、そういう入力をそのまま出力して `0` で終わります。
+
+一部を書いたまま残したいときは、`-- fmt: off` と `-- fmt: on` の行で挟みます。文の途中で分けられない
+場合は、その文全体がそのまま残ります。
+
 共通デフォルトは `line_width = 80`、`indent_width = 2`、キーワード大文字、トップレベルの
 `SELECT` 項目を縦配置、末尾カンマ、入力の改行コードを自動保持です。CLI・設定ファイル・LSP・
 Wasm playground・VS Code は同じオプションモデルとデフォルトを使用します。
@@ -67,7 +77,7 @@ pre-commit 利用者は次の設定で `--write` または `--check` を使え�
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.0
+    rev: v1.29.2
     hooks:
       - id: sql-dialect-fmt
 ```
@@ -85,7 +95,7 @@ repos:
 
 `editors/` で <kbd>F5</kbd> を押す（または生成した VSIX をインストールする）と、`.sql` ファイルで
 **Format Document** が使えます。キーワードの大小、SELECT 項目の縦/自動配置、leading/trailing
-comma、行幅、改行コード、エディタのインデント設定を指定できます。
+comma、行幅、改行コードを指定でき、最寄りの `sql-dialect-fmt.toml` に従います。
 
 ## 開発
 

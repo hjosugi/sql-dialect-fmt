@@ -3,84 +3,100 @@
 const fs = require("fs");
 const path = require("path");
 
-const { DIALECTS } = require("./config");
-
 let wasmInstancePromise = null;
 
-async function formatText(context, source, options) {
+/** A `sql-dialect-fmt.toml` (or settings) layer the formatter cannot read. */
+class ConfigError extends Error {}
+
+/**
+ * Format `source` under the configuration `layers` (`{ base, project, user }`, TOML text). With
+ * `range` (UTF-16 offsets `{ start, end }`), reformat only the statements it touches.
+ *
+ * Returns the whole document and, in UTF-16 offsets, what was left as written: `kind` is `syntax`
+ * (nothing was formatted) or `kept` (only that part).
+ */
+async function formatText(context, source, layers, range) {
   const instance = await loadWasm(context);
   const api = instance.exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const input = encoder.encode(source);
-  const inputPtr = api.sql_dialect_fmt_alloc(input.length);
+  const config = encoder.encode([layers.base, layers.project, layers.user].join("\0"));
+  // The formatter counts bytes.
+  const byteOffset = (offset) => encoder.encode(source.slice(0, offset)).length;
+  const textOffset = (offset) => decoder.decode(input.subarray(0, offset)).length;
 
+  const buffers = [input, config].map((bytes) => {
+    const ptr = api.sql_dialect_fmt_alloc(bytes.length);
+    return { ptr, bytes };
+  });
   try {
-    new Uint8Array(api.memory.buffer, inputPtr, input.length).set(input);
-    const status = callFormatter(api, inputPtr, input.length, options);
+    // Copy after both allocations: growing the memory detaches earlier views.
+    for (const { ptr, bytes } of buffers) {
+      new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes);
+    }
+    const status = api.sql_dialect_fmt_format_project_v1(
+      buffers[0].ptr,
+      input.length,
+      buffers[1].ptr,
+      config.length,
+      range ? byteOffset(range.start) : 0xffffffff,
+      range ? byteOffset(range.end) : 0xffffffff,
+    );
+    const read = (ptr, len) => decoder.decode(new Uint8Array(api.memory.buffer, ptr, len));
+    const result = () =>
+      read(api.sql_dialect_fmt_result_ptr(), api.sql_dialect_fmt_result_len());
+    if (status === 2) {
+      throw new ConfigError(result().trim());
+    }
     if (status !== 0) {
       throw new Error(`formatter returned status ${status}`);
     }
-    const resultPtr = api.sql_dialect_fmt_result_ptr();
-    const resultLen = api.sql_dialect_fmt_result_len();
-    return decoder.decode(new Uint8Array(api.memory.buffer, resultPtr, resultLen));
+    const problems = read(api.sql_dialect_fmt_notes_ptr(), api.sql_dialect_fmt_notes_len())
+      .split("\n")
+      .filter(Boolean)
+      .slice(0, 100)
+      .map((line) => {
+        const [start, end, kind, ...message] = line.split("\t");
+        return {
+          start: textOffset(Number(start)),
+          end: textOffset(Number(end)),
+          kind,
+          message: message.join("\t"),
+        };
+      });
+    return { text: result(), problems };
   } finally {
-    api.sql_dialect_fmt_dealloc(inputPtr, input.length);
+    for (const { ptr, bytes } of buffers) {
+      api.sql_dialect_fmt_dealloc(ptr, bytes.length);
+    }
     api.sql_dialect_fmt_clear_result();
   }
 }
 
-function callFormatter(api, inputPtr, inputLength, options) {
-  if (typeof api.sql_dialect_fmt_format_with_options_v2 === "function") {
-    return api.sql_dialect_fmt_format_with_options_v2(
-      inputPtr,
-      inputLength,
-      options.lineWidth,
-      options.indentWidth,
-      enumCode(options.keywordCase, ["upper", "lower", "preserve"]),
-      enumCode(options.selectItemLayout, ["auto", "vertical"]),
-      enumCode(options.commaStyle, ["trailing", "leading"]),
-      enumCode(options.lineEnding, ["auto", "lf", "crlf"]),
-      enumCode(options.dialect, DIALECTS),
-      enumCode(options.dataTypeCase, ["upper", "lower", "preserve"]),
-      enumCode(options.functionCase, ["upper", "lower", "preserve"]),
-      enumCode(options.identifierCase, ["upper", "lower", "preserve"]),
-      enumCode(options.logicalOperatorNewline, ["before", "after"]),
-      booleanFlags(options),
-      optionalInteger(options.linesBetweenQueries),
-      optionalInteger(options.expressionWidth),
+/** The `exclude` patterns of a `sql-dialect-fmt.toml` document. */
+async function readExclude(context, project) {
+  const api = (await loadWasm(context)).exports;
+  const input = new TextEncoder().encode(project);
+  const ptr = api.sql_dialect_fmt_alloc(input.length);
+  try {
+    new Uint8Array(api.memory.buffer, ptr, input.length).set(input);
+    const status = api.sql_dialect_fmt_exclude_v1(ptr, input.length);
+    const result = new TextDecoder().decode(
+      new Uint8Array(
+        api.memory.buffer,
+        api.sql_dialect_fmt_result_ptr(),
+        api.sql_dialect_fmt_result_len(),
+      ),
     );
+    if (status !== 0) {
+      throw new ConfigError(result.trim());
+    }
+    return result.split("\n").filter(Boolean);
+  } finally {
+    api.sql_dialect_fmt_dealloc(ptr, input.length);
+    api.sql_dialect_fmt_clear_result();
   }
-  return api.sql_dialect_fmt_format_with_options(
-    inputPtr,
-    inputLength,
-    options.lineWidth,
-    options.indentWidth,
-    enumCode(options.keywordCase, ["upper", "lower", "preserve"]),
-    enumCode(options.selectItemLayout, ["auto", "vertical"]),
-    enumCode(options.commaStyle, ["trailing", "leading"]),
-    enumCode(options.lineEnding, ["auto", "lf", "crlf"]),
-    enumCode(options.dialect, DIALECTS),
-  );
-}
-
-/** Pack the boolean v2 options into the ABI's flag word (bit 0 dense, bit 1 tabs, bit 2 newline). */
-function booleanFlags(options) {
-  return (
-    (options.denseOperators ? 1 : 0) |
-    (options.useTabs ? 2 : 0) |
-    (options.newlineBeforeSemicolon ? 4 : 0)
-  );
-}
-
-/** Encode an optional integer: `null`/`undefined` becomes the `u32::MAX` "unset" sentinel. */
-function optionalInteger(value) {
-  return Number.isInteger(value) && value >= 0 ? value : 0xffffffff;
-}
-
-function enumCode(value, variants) {
-  const index = variants.indexOf(value);
-  return index < 0 ? 0 : index;
 }
 
 function loadWasm(context) {
@@ -112,9 +128,12 @@ function validateApi(api) {
   for (const name of [
     "sql_dialect_fmt_alloc",
     "sql_dialect_fmt_dealloc",
-    "sql_dialect_fmt_format_with_options",
+    "sql_dialect_fmt_format_project_v1",
+    "sql_dialect_fmt_exclude_v1",
     "sql_dialect_fmt_result_ptr",
     "sql_dialect_fmt_result_len",
+    "sql_dialect_fmt_notes_ptr",
+    "sql_dialect_fmt_notes_len",
     "sql_dialect_fmt_clear_result",
   ]) {
     if (typeof api[name] !== "function") {
@@ -164,4 +183,4 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-module.exports = { formatText, resetWasm };
+module.exports = { ConfigError, formatText, readExclude, resetWasm };

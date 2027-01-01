@@ -18,8 +18,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { readFormatterOptions } = require("./src/config");
-const { formatText, resetWasm } = require("./src/wasm-formatter");
+const { isExplicit, readExplicitSettings, readLayers } = require("./src/config");
+const { isExcluded } = require("./src/exclude");
+const { ConfigError, formatText, readExclude, resetWasm } = require("./src/wasm-formatter");
 
 /** Canonical dialect -> VS Code language id. `.sql` stays `snowflake-sql` (the default). */
 const DIALECT_LANGUAGES = Object.freeze({
@@ -50,8 +51,22 @@ const FORMATTER_LANGUAGES = Object.freeze(Object.values(DIALECT_LANGUAGES));
 const DIALECT_BY_LANGUAGE = Object.freeze(
   Object.fromEntries(Object.entries(DIALECT_LANGUAGES).map(([dialect, id]) => [id, dialect])),
 );
+// VS Code's own "SQL" language mode, which other extensions leave `.sql` files in.
+const BUILTIN_SQL_ID = "sql";
+// Any scheme on purpose (files, untitled, diffs, virtual workspaces); VS Code logs a notice for a
+// selector that leaves it out.
+const DOCUMENT_SELECTOR = Object.freeze(
+  [...FORMATTER_LANGUAGES, BUILTIN_SQL_ID].map((language) =>
+    Object.freeze({ scheme: "*", language }),
+  ),
+);
+// Notes are checked again this long after typing stops; larger documents wait for a save.
+const RECHECK_DELAY_MS = 800;
+const RECHECK_MAX_LENGTH = 200_000;
 const CONFIG_SECTION = "sqlDialectFmt";
+const PROJECT_CONFIG_NAME = "sql-dialect-fmt.toml";
 const SERVER_BINARY_NAME = "sql-dialect-fmt-lsp";
+const SERVER_START_TIMEOUT_MS = 10_000;
 
 // Client-mode state: either the WebAssembly formatter providers are registered, or the language
 // server client is running — never both. Transitions are serialized through `modeTransition`.
@@ -59,25 +74,74 @@ let outputChannel = null;
 let lspClient = null;
 let wasmProviderRegistrations = [];
 let modeTransition = Promise.resolve();
+let serverSettings = ""; // What the running server was started with.
+let problemCollection = null; // Why the bundled formatter left something as written.
+// Documents that have had notes: an undo can bring back what one was about.
+const noted = new Set();
+let lastConfigError = "";
+let lastServerWarning = "";
 
 function activate(context) {
   // vscode-languageclient logs through `info`/`warn`/`error`, which only a log channel has.
   outputChannel = vscode.window.createOutputChannel("sql-dialect-fmt", { log: true });
+  problemCollection = vscode.languages.createDiagnosticCollection("sql-dialect-fmt");
+  // Notes stay while the document is edited and are checked again, so that they go when what they
+  // are about is fixed and not before. Our own formatting is such an edit.
+  const rechecks = new Map();
+  const cancelRecheck = (uri) => {
+    clearTimeout(rechecks.get(String(uri)));
+    rechecks.delete(String(uri));
+  };
   context.subscriptions.push(
     outputChannel,
+    problemCollection,
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      const { document } = event;
+      if (event.contentChanges.length === 0) {
+        return;
+      }
+      if (isProjectConfig(document)) {
+        problemCollection.delete(document.uri);
+        return;
+      }
+      cancelRecheck(document.uri);
+      if (noted.has(String(document.uri)) && document.getText().length <= RECHECK_MAX_LENGTH) {
+        rechecks.set(
+          String(document.uri),
+          setTimeout(() => recheck(context, document), RECHECK_DELAY_MS),
+        );
+      }
+    }),
+    vscode.workspace.onDidSaveTextDocument((document) => {
+      cancelRecheck(document.uri);
+      if (isProjectConfig(document)) {
+        checkProjectConfig(context, document);
+      } else if (noted.has(String(document.uri))) {
+        recheck(context, document);
+      }
+    }),
+    vscode.workspace.onDidCloseTextDocument((document) => {
+      cancelRecheck(document.uri);
+      noted.delete(String(document.uri));
+      problemCollection.delete(document.uri);
+    }),
+    new vscode.Disposable(() => {
+      for (const timer of rechecks.values()) {
+        clearTimeout(timer);
+      }
+    }),
     new vscode.Disposable(disposeWasmProviders),
-    vscode.commands.registerCommand("sqlDialectFmt.openSettings", () =>
-      vscode.commands.executeCommand(
-        "workbench.action.openSettings",
-        "@ext:sql-dialect-fmt.snowflake-sql-sql-dialect-fmt",
-      ),
-    ),
-    vscode.commands.registerCommand("sqlDialectFmt.restartLanguageServer", () =>
-      scheduleModeSync(context),
-    ),
+    vscode.commands.registerCommand("sqlDialectFmt.openSettings", openSettings),
+    vscode.commands.registerCommand("sqlDialectFmt.restartLanguageServer", async () => {
+      lastServerWarning = "";
+      await scheduleModeSync(context);
+      if (lspClient) {
+        vscode.window.setStatusBarMessage("sql-dialect-fmt: language server restarted", 5000);
+      }
+    }),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration(`${CONFIG_SECTION}.lsp`)) {
-        scheduleModeSync(context);
+      if (event.affectsConfiguration(CONFIG_SECTION)) {
+        scheduleModeSync(context, event.affectsConfiguration(`${CONFIG_SECTION}.lsp`));
       }
     }),
   );
@@ -86,15 +150,14 @@ function activate(context) {
 
 function deactivate() {
   resetWasm();
-  const client = lspClient;
-  lspClient = null;
-  return client ? client.stop() : undefined;
+  // Queued behind any transition in flight, so a server that is still starting is not left behind.
+  return modeTransition.then(stopLspClient);
 }
 
 /** Queue a (re)evaluation of the formatter/LSP mode; transitions run one at a time. */
-function scheduleModeSync(context) {
+function scheduleModeSync(context, restart = true) {
   modeTransition = modeTransition
-    .then(() => applyMode(context))
+    .then(() => applyMode(context, restart))
     .catch((error) => log(`failed to apply the sqlDialectFmt.lsp settings: ${messageOf(error)}`));
   return modeTransition;
 }
@@ -103,23 +166,44 @@ function scheduleModeSync(context) {
  * Reconcile the runtime with the `sqlDialectFmt.lsp.*` settings: start the language server when
  * it is enabled and its binary exists, otherwise fall back to the bundled WebAssembly formatter.
  */
-async function applyMode(context) {
+async function applyMode(context, restart) {
+  // The server reads its settings once, when it starts. Outside `sqlDialectFmt.lsp`, a change
+  // only matters to a running server whose settings it actually alters.
+  if (!restart && (!lspClient || serverSettings === JSON.stringify(serverSettingsSnapshot()))) {
+    return;
+  }
+
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const command = config.get("lsp.enabled", false) === true ? resolveServerCommand(config) : null;
 
-  // The server (re)start below is not conditional on the command changing; a same-path restart
-  // only happens when a `sqlDialectFmt.lsp` setting was edited, where reloading is what users
-  // expect. Everything else (`sqlDialectFmt.lineWidth`, …) flows through `synchronize` without
-  // restarting.
+  // Restarting even when the command is unchanged is what users expect after editing a
+  // `sqlDialectFmt.lsp` setting or rebuilding the binary.
   await stopLspClient();
+  // First, so that formatting keeps working while a server is starting.
+  ensureWasmProviders(context);
   if (command && (await startLspClient(context, command))) {
     disposeWasmProviders();
-    return;
+    problemCollection.clear(); // The server reports its own.
   }
-  ensureWasmProviders(context);
 }
 
-/** Resolve the server executable, logging (never popping up) why the LSP stays off. */
+/** The user asked for a server they are not getting: say so once, with the way to fix it. */
+function warnServerUnavailable(reason) {
+  const message = `${reason} Using the bundled formatter.`;
+  log(message);
+  if (message === lastServerWarning) {
+    return;
+  }
+  lastServerWarning = message;
+  const open = "Open Settings";
+  vscode.window.showWarningMessage(`sql-dialect-fmt: ${message}`, open).then((choice) => {
+    if (choice === open) {
+      vscode.commands.executeCommand("workbench.action.openSettings", "sqlDialectFmt.lsp");
+    }
+  });
+}
+
+/** Resolve the server executable, warning why the LSP stays off. */
 function resolveServerCommand(config) {
   const configured = String(config.get("lsp.path", "") || "").trim();
   if (configured) {
@@ -127,19 +211,14 @@ function resolveServerCommand(config) {
     if (isExecutableFile(candidate)) {
       return candidate;
     }
-    log(
-      `sqlDialectFmt.lsp.path is set to "${configured}" but no executable exists there; ` +
-        "falling back to the bundled WebAssembly formatter.",
-    );
+    warnServerUnavailable(`There is no executable at sqlDialectFmt.lsp.path ("${configured}").`);
     return null;
   }
   const found = findOnPath(SERVER_BINARY_NAME);
   if (!found) {
-    log(
-      `sqlDialectFmt.lsp.enabled is on but "${SERVER_BINARY_NAME}" was not found on PATH; ` +
-        "falling back to the bundled WebAssembly formatter. " +
-        "Install the server with `cargo install sql-dialect-fmt-lsp` " +
-        "or point sqlDialectFmt.lsp.path at the binary.",
+    warnServerUnavailable(
+      `"${SERVER_BINARY_NAME}" was not found on PATH. Install it with ` +
+        `"cargo install ${SERVER_BINARY_NAME}" or set sqlDialectFmt.lsp.path.`,
     );
   }
   return found;
@@ -152,23 +231,27 @@ async function startLspClient(context, command) {
     // Lazy so a source checkout without `npm install` still provides the WebAssembly formatter.
     languageclient = require("vscode-languageclient/node");
   } catch (error) {
-    log(
-      `the vscode-languageclient module could not be loaded (${messageOf(error)}); ` +
-        "falling back to the bundled WebAssembly formatter.",
-    );
+    warnServerUnavailable(`The language client could not be loaded (${messageOf(error)}).`);
     return false;
   }
 
   const serverOptions = { command, args: [] };
   const health = { initialized: false };
   const clientOptions = {
-    documentSelector: FORMATTER_LANGUAGES.map((language) => ({ language })),
+    documentSelector: [...DOCUMENT_SELECTOR],
     outputChannel,
     revealOutputChannelOn: languageclient.RevealOutputChannelOn.Never,
-    initializationOptions: () => ({ [CONFIG_SECTION]: serverSettingsSnapshot() }),
-    synchronize: { configurationSection: CONFIG_SECTION },
+    // No `synchronize.configurationSection`: its notification races the shutdown that an
+    // `lsp.*` change triggers, and the server cannot unset a setting from it anyway.
+    initializationOptions: () => {
+      const settings = serverSettingsSnapshot();
+      serverSettings = JSON.stringify(settings);
+      return { [CONFIG_SECTION]: settings };
+    },
     initializationFailedHandler: (error) => {
-      log(`language server initialization failed: ${messageOf(error)}`);
+      if (!health.abandoned) {
+        log(`language server initialization failed: ${messageOf(error)}`);
+      }
       return false;
     },
     errorHandler: makeErrorHandler(context, languageclient, health),
@@ -180,14 +263,16 @@ async function startLspClient(context, command) {
     clientOptions,
   );
 
+  quietLibraryErrors(client, health);
+
   try {
-    await client.start();
+    await startWithin(client, SERVER_START_TIMEOUT_MS);
     health.initialized = true;
   } catch (error) {
-    log(
-      `could not start "${command}" (${messageOf(error)}); ` +
-        "falling back to the bundled WebAssembly formatter.",
-    );
+    health.abandoned = true;
+    warnServerUnavailable(`"${command}" did not start (${messageOf(error)}).`);
+    // A program that never answered is still running, and a starting client cannot be stopped.
+    client.serverProcess?.kill();
     try {
       await client.dispose();
     } catch {
@@ -196,8 +281,40 @@ async function startLspClient(context, command) {
     return false;
   }
   lspClient = client;
-  log(`language server started: ${command}`);
+  log(`language server started: ${command}`, "info");
   return true;
+}
+
+/**
+ * The library reports its own startup failures with a popup and stack traces, and keeps logging
+ * about a server that was given up on. `warnServerUnavailable` already says why, once.
+ */
+function quietLibraryErrors(client, health) {
+  const report = client.error?.bind(client);
+  client.error = (message, data) => {
+    if (health.initialized && !health.abandoned) {
+      report?.(message, data, false);
+    }
+  };
+}
+
+/**
+ * `client.start()` waits forever on a program that never answers `initialize`, which would leave
+ * no formatter at all and hold up every later mode change.
+ */
+async function startWithin(client, milliseconds) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`no answer within ${milliseconds / 1000} seconds`)),
+      milliseconds,
+    );
+  });
+  try {
+    await Promise.race([client.start(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -209,7 +326,8 @@ async function startLspClient(context, command) {
 function makeErrorHandler(context, languageclient, health) {
   let crashTimes = [];
   const giveUp = (reason) => {
-    log(`${reason}; falling back to the bundled WebAssembly formatter.`);
+    health.abandoned = true;
+    warnServerUnavailable(`${reason}.`);
     modeTransition = modeTransition
       .then(async () => {
         await stopLspClient();
@@ -224,17 +342,21 @@ function makeErrorHandler(context, languageclient, health) {
       return { action: languageclient.ErrorAction.Continue, handled: true };
     },
     closed() {
+      if (health.abandoned) {
+        // `startLspClient` already logged why and is falling back.
+        return { action: languageclient.CloseAction.DoNotRestart, handled: true };
+      }
       if (!health.initialized) {
         // The server never completed a handshake; restarting the same broken binary would loop.
-        return giveUp("the language server exited before finishing the initialize handshake");
+        return giveUp("The language server exited while starting");
       }
       crashTimes.push(Date.now());
       crashTimes = crashTimes.filter((time) => Date.now() - time <= 3 * 60 * 1000);
       if (crashTimes.length <= 4) {
-        log("the language server connection closed; restarting it.");
+        log("the language server connection closed; restarting it.", "info");
         return { action: languageclient.CloseAction.Restart, handled: true };
       }
-      return giveUp("the language server keeps crashing; giving up on it");
+      return giveUp("The language server keeps crashing");
     },
   };
 }
@@ -249,17 +371,16 @@ async function stopLspClient() {
     await client.dispose();
   } catch (error) {
     log(`error while stopping the language server: ${messageOf(error)}`);
+    client.serverProcess?.kill();
   }
 }
 
 /** Settings snapshot forwarded to the server (`initializationOptions`, nested per its schema). */
 function serverSettingsSnapshot() {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  return {
-    ...readFormatterOptions(config),
-    useEditorIndentation: config.get("useEditorIndentation", true) !== false,
-    lint: config.get("lint", {}),
-  };
+  // Other editors leave these unset; say that ours follows the project's file.
+  const useEditorIndentation = config.get("useEditorIndentation") === true;
+  return { ...readExplicitSettings(config), useEditorIndentation, preferProjectConfig: true };
 }
 
 /** Register the WebAssembly document/range formatters unless they are already registered. */
@@ -267,16 +388,16 @@ function ensureWasmProviders(context) {
   if (wasmProviderRegistrations.length > 0) {
     return;
   }
-  const selector = FORMATTER_LANGUAGES.map((language) => ({ language }));
+  const selector = [...DOCUMENT_SELECTOR];
   wasmProviderRegistrations = [
     vscode.languages.registerDocumentFormattingEditProvider(selector, {
       provideDocumentFormattingEdits(document, options) {
-        return formatDocument(context, document, options);
+        return formatWithBundled(context, document, options);
       },
     }),
     vscode.languages.registerDocumentRangeFormattingEditProvider(selector, {
       provideDocumentRangeFormattingEdits(document, range, options) {
-        return formatRange(context, document, range, options);
+        return formatWithBundled(context, document, options, range);
       },
     }),
   ];
@@ -332,73 +453,342 @@ function expandHomePath(value) {
   return value;
 }
 
-function log(message) {
-  if (outputChannel) {
-    outputChannel.appendLine(message);
+function log(message, level = "warn") {
+  outputChannel?.[level]?.(message);
+}
+
+/**
+ * The nearest `sql-dialect-fmt.toml` above a file, as the command line would find it. An untitled
+ * document belongs to the first workspace folder.
+ */
+async function readProjectConfig(uri) {
+  let start = null;
+  if (uri?.scheme === "file") {
+    start = path.dirname(uri.fsPath);
+  } else if (uri?.scheme === "untitled") {
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    start = folder?.scheme === "file" ? folder.fsPath : null;
+  }
+  if (!start) {
+    return null;
+  }
+  for (let directory = start; ; directory = path.dirname(directory)) {
+    const file = path.join(directory, PROJECT_CONFIG_NAME);
+    try {
+      return { file, text: await fs.promises.readFile(file, "utf8") };
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code)) {
+        throw new ConfigError(`${file}: ${messageOf(error)}`);
+      }
+    }
+    if (directory === path.dirname(directory)) {
+      return null;
+    }
   }
 }
 
-/** Format the whole document and return a single replacement edit (or nothing when unchanged). */
-async function formatDocument(context, document, editorOptions) {
+function isProjectConfig(document) {
+  return path.basename(document.uri.fsPath ?? "") === PROJECT_CONFIG_NAME;
+}
+
+/** A mistake in the project file shows as soon as it is saved, and goes once it is fixed. */
+async function checkProjectConfig(context, document) {
+  if (lspClient) {
+    return;
+  }
   try {
-    const original = document.getText();
-    const formatted = await formatText(
-      context,
-      original,
-      readOptions(editorOptions, document.languageId),
-    );
-    if (formatted === original) {
+    await readExclude(context, document.getText()); // Reads the whole file to get at one key.
+    problemCollection.delete(document.uri);
+    lastConfigError = "";
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      reportConfigError({ file: document.uri.fsPath }, error);
+    } else {
+      log(`could not check ${document.uri}: ${messageOf(error)}`);
+    }
+  }
+}
+
+/** The settings page, or the project's file when that is what decides the style. */
+async function openSettings() {
+  const document = vscode.window.activeTextEditor?.document;
+  try {
+    const project = document ? await readProjectConfig(document.uri) : null;
+    if (project) {
+      await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(project.file));
+      vscode.window.setStatusBarMessage(
+        `sql-dialect-fmt: the style of ${path.basename(document.uri.fsPath ?? "this file")} is decided by sql-dialect-fmt.toml`,
+        8000,
+      );
+      return;
+    }
+  } catch (error) {
+    reportError(error);
+  }
+  await vscode.commands.executeCommand(
+    "workbench.action.openSettings",
+    "@ext:sql-dialect-fmt.snowflake-sql-sql-dialect-fmt",
+  );
+}
+
+/**
+ * Run the bundled formatter on the document as it is configured. `null`: the project excludes it.
+ */
+async function runBundled(context, document, editorOptions, range, found) {
+  const original = document.getText();
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION, document.uri);
+  found.project = await readProjectConfig(document.uri);
+  const { project } = found;
+  if (project && (await excludedBy(context, project, document.uri))) {
+    return null;
+  }
+  const layers = readLayers(
+    config,
+    editorOptions,
+    DIALECT_BY_LANGUAGE[document.languageId],
+    project !== null,
+  );
+  const input = { ...layers, project: project?.text ?? "" };
+  const result = await formatText(
+    context,
+    original,
+    input,
+    range && { start: document.offsetAt(range.start), end: document.offsetAt(range.end) },
+  );
+  if (project) {
+    problemCollection.delete(vscode.Uri.file(project.file)); // It reads now.
+  }
+  lastConfigError = "";
+  const differs = await readDifferently(context, document, config, input, result);
+  return { original, result, input, differs, hint: dialectHint(document, config, project) };
+}
+
+/**
+ * The command line reads neither the language mode nor the editor settings. Where the dialect
+ * came from one of them and the command line would change the result again, say so: CI would.
+ */
+async function readDifferently(context, document, config, input, result) {
+  if (document.uri?.scheme !== "file" || /^\s*dialect\s*=/m.test(input.project)) {
+    return null;
+  }
+  const dialect = isExplicit(config, "dialect")
+    ? readExplicitSettings(config).dialect
+    : DIALECT_BY_LANGUAGE[document.languageId];
+  if (!dialect || dialect === "snowflake") {
+    return null;
+  }
+  if (result.problems.some(({ kind }) => kind === "syntax")) {
+    return null;
+  }
+  const commandLine = await formatText(context, result.text, {
+    base: "",
+    project: input.project,
+    user: input.user.replace(/^dialect = .*$/m, ""),
+  });
+  const changes =
+    commandLine.text !== result.text || commandLine.problems.some(({ kind }) => kind === "syntax");
+  return changes ? dialect : null;
+}
+
+/**
+ * Format the document, or only the statements the selection touches, and return a single
+ * replacement edit (nothing when unchanged). The whole document is parsed either way, so a
+ * selection inside a statement never gains a `;`.
+ */
+async function formatWithBundled(context, document, editorOptions, range) {
+  const found = { project: null };
+  try {
+    const run = await runBundled(context, document, editorOptions, range, found);
+    if (!run) {
+      problemCollection.delete(document.uri);
+      vscode.window.setStatusBarMessage(
+        "sql-dialect-fmt: not formatted (excluded in sql-dialect-fmt.toml)",
+        8000,
+      );
+      return [];
+    }
+    const { original, result, input, differs, hint } = run;
+    showProblems(document, result.problems, hint, differs);
+    const changed = result.text !== original;
+    if (differs && result.problems.length === 0) {
+      vscode.window.setStatusBarMessage(
+        `sql-dialect-fmt: the command line would read this file as Snowflake, not ${differs} (see Problems)`,
+        8000,
+      );
+    } else if (result.problems.length > 0) {
+      // Name the lines of the text the edit leaves: that is what is on screen by then.
+      announce(
+        result.text,
+        changed ? (await formatText(context, result.text, input)).problems : result.problems,
+      );
+    }
+    if (!changed) {
       return [];
     }
     const fullRange = new vscode.Range(
       document.positionAt(0),
       document.positionAt(original.length),
     );
-    return [vscode.TextEdit.replace(fullRange, formatted)];
+    return [vscode.TextEdit.replace(fullRange, result.text)];
   } catch (error) {
-    reportError(error);
+    if (error instanceof ConfigError) {
+      problemCollection.delete(document.uri); // Notes from before the file broke are stale.
+      reportConfigError(found.project, error);
+    } else {
+      reportError(error);
+    }
     return [];
   }
 }
 
-/** Format the selected range. Unparseable fragments pass through unchanged (the format is lossless). */
-async function formatRange(context, document, range, editorOptions) {
+/** Bring the notes of an edited document up to date, without formatting it. */
+async function recheck(context, document) {
+  if (lspClient || !noted.has(String(document.uri))) {
+    return;
+  }
+  const { version } = document;
+  const editor = vscode.window.visibleTextEditors?.find(
+    (candidate) => candidate.document === document,
+  );
   try {
-    const original = document.getText(range);
-    let formatted = await formatText(
-      context,
-      original,
-      readOptions(editorOptions, document.languageId),
-    );
-    // The formatter always emits a trailing newline. When the selection is an inline fragment that
-    // did not end with one, dropping it keeps a "Format Selection" from splicing a stray newline in.
-    if (!original.endsWith("\n") && formatted.endsWith("\n")) {
-      formatted = formatted.replace(/\r?\n$/, "");
+    const run = await runBundled(context, document, editor?.options ?? {}, undefined, {});
+    if (document.version !== version) {
+      return; // A newer edit has its own check coming.
     }
-    if (formatted === original) {
-      return [];
+    if (run) {
+      showProblems(document, run.result.problems, run.hint, run.differs);
+    } else {
+      problemCollection.delete(document.uri);
     }
-    return [vscode.TextEdit.replace(range, formatted)];
   } catch (error) {
-    reportError(error);
-    return [];
+    // The next format reports what is wrong; a note that cannot be checked would only mislead.
+    problemCollection.delete(document.uri);
+    log(`could not check ${document.uri}: ${messageOf(error)}`);
   }
 }
 
-/** Resolve formatter options from the `sqlDialectFmt.*` workspace settings.
- *
- * When `dialect` is not explicitly set, a dialect-specific document language id wins (for example
- * `sql-postgresql` formats as PostgreSQL). */
-function readOptions(editorOptions, languageId) {
-  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  const options = readFormatterOptions(config, editorOptions);
-  if (config.get("dialect") === undefined && languageId) {
-    const dialect = DIALECT_BY_LANGUAGE[languageId];
-    if (dialect) {
-      options.dialect = dialect;
-    }
+async function excludedBy(context, project, uri) {
+  if (uri?.scheme !== "file") {
+    return false;
   }
-  return options;
+  const patterns = await readExclude(context, project.text);
+  const relative = path.relative(path.dirname(project.file), uri.fsPath).split(path.sep);
+  return patterns.length > 0 && isExcluded(patterns, relative.join("/"));
+}
+
+/** For a file nobody named a dialect for, errors may just mean it is not Snowflake. */
+function dialectHint(document, config, project) {
+  const named = isExplicit(config, "dialect") || /^\s*dialect\s*=/m.test(project?.text ?? "");
+  const byDefault = [LANGUAGE_ID, BUILTIN_SQL_ID].includes(document.languageId);
+  return byDefault && !named
+    ? ' Read as Snowflake; if it is not, set "dialect" in sql-dialect-fmt.toml.'
+    : "";
+}
+
+/** Underline what was left as written, so that "nothing happened" has a reason. */
+function showProblems(document, problems, hint, differs) {
+  const diagnostics = [];
+  const lines = new Set();
+  let wholeFile = false;
+  for (const { start, kind, message } of problems) {
+    const from = document.positionAt(start);
+    // One mistake tends to raise several errors; the first on a line says enough.
+    if (lines.has(from.line)) {
+      continue;
+    }
+    lines.add(from.line);
+    let text = message.charAt(0).toUpperCase() + message.slice(1);
+    if (kind === "syntax") {
+      text =
+        `Syntax error: ${message}. Nothing in this file was formatted.` +
+        (wholeFile
+          ? ""
+          : ` Fix it, or put the statement between "-- fmt: off" and "-- fmt: on" lines.${hint}`);
+      wholeFile = true;
+    }
+    const diagnostic = new vscode.Diagnostic(
+      underline(document, from),
+      text,
+      vscode.DiagnosticSeverity.Warning,
+    );
+    diagnostic.source = "sql-dialect-fmt";
+    diagnostics.push(diagnostic);
+  }
+  if (differs) {
+    const diagnostic = new vscode.Diagnostic(
+      underline(document, new vscode.Position(0, 0)),
+      // What to do comes first: the Problems view cuts a long line off.
+      `For CI, add dialect = "${differs}" to sql-dialect-fmt.toml: the command line would read this file as Snowflake and change it.`,
+      vscode.DiagnosticSeverity.Information,
+    );
+    diagnostic.source = "sql-dialect-fmt";
+    diagnostics.push(diagnostic);
+  }
+  if (diagnostics.length === 0) {
+    problemCollection.delete(document.uri);
+  } else {
+    noted.add(String(document.uri));
+    problemCollection.set(document.uri, diagnostics);
+  }
+}
+
+/** Say in the status bar what a formatting run left. */
+function announce(text, problems) {
+  const lines = [...new Set(problems.map(({ start }) => text.slice(0, start).split("\n").length))];
+  if (lines.length === 0) {
+    return;
+  }
+  const line = lines[0];
+  const others = lines.length - 1;
+  vscode.window.setStatusBarMessage(
+    problems.some(({ kind }) => kind === "syntax")
+      ? `sql-dialect-fmt: not formatted, syntax error on line ${line}`
+      : `sql-dialect-fmt: line ${line}${others ? ` and ${others} more` : ""} left as written`,
+    8000,
+  );
+}
+
+/**
+ * From the place to the end of its line, so that the line and column shown are the right ones:
+ * one character is easy to miss, a whole statement too loud.
+ */
+function underline(document, from) {
+  const line = document.lineAt(from.line);
+  const indent = line.firstNonWhitespaceCharacterIndex;
+  const inside = from.character > indent && from.character < line.range.end.character;
+  return new vscode.Range(
+    new vscode.Position(from.line, inside ? from.character : indent),
+    line.range.end,
+  );
+}
+
+/** Once per mistake: formatting on save must not pop the same error up every time. */
+function reportConfigError(project, error) {
+  const name = project ? (vscode.workspace.asRelativePath?.(project.file) ?? project.file) : null;
+  const message = name ? `${name}: ${error.message}` : error.message;
+  log(message);
+  // Mark the line in the file itself, and open it there.
+  const line = Math.max(Number(/^line (\d+):/.exec(error.message)?.[1] ?? 1) - 1, 0);
+  const range = new vscode.Range(new vscode.Position(line, 0), new vscode.Position(line, 200));
+  if (project) {
+    const diagnostic = new vscode.Diagnostic(range, error.message, vscode.DiagnosticSeverity.Error);
+    diagnostic.source = "sql-dialect-fmt";
+    problemCollection.set(vscode.Uri.file(project.file), [diagnostic]);
+  }
+  if (message === lastConfigError) {
+    vscode.window.setStatusBarMessage("sql-dialect-fmt: not formatted (invalid configuration)", 8000);
+    return;
+  }
+  lastConfigError = message;
+  const open = "Open File";
+  const actions = project ? [open] : [];
+  vscode.window.showErrorMessage(`sql-dialect-fmt: ${message}`, ...actions)?.then((choice) => {
+    if (choice === open) {
+      vscode.commands.executeCommand("vscode.open", vscode.Uri.file(project.file), {
+        selection: range,
+      });
+    }
+  });
 }
 
 function reportError(error) {

@@ -25,7 +25,8 @@ fi
 (
   cd "$ROOT_DIR/editors"
   # extension.js and vscode-languageclient are already bundled into dist/extension.js.
-  npx --yes @vscode/vsce@3.9.2 package \
+  # vsce's own dependency tree prints npm deprecation notices that nothing here can act on.
+  npm_config_loglevel=error npx --yes @vscode/vsce@4.1.1 package \
     --no-dependencies \
     --out "$DIST_DIR/sql-dialect-fmt-v$VERSION.vsix"
 )

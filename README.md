@@ -7,6 +7,10 @@
 
 English | [日本語](README.ja.md)
 
+Hand-formatted SQL is slow to write and review, and a formatter that can change what a statement
+does is worse than none. With this, saving a file or running CI lays SQL out the same way
+everywhere; what it cannot parse stays as written and is pointed out.
+
 `sql-dialect-fmt` is an opinionated Rust formatter and editor toolchain centered on Snowflake SQL
 and Databricks SQL. It follows the `gofmt` / Prettier / Biome style: stable output, and
 formatting that is safe to run in CI. Lexing and syntax highlighting follow the
@@ -18,12 +22,14 @@ Snowflake/Databricks).
 
 Formatting is mechanically **lossless and idempotent**. Inputs that cannot be parsed pass through
 unchanged, significant tokens and comments are preserved, and `format(format(x)) == format(x)`.
+Whatever is left as written is named with its line and the reason, so a file never looks formatted
+when part of it was skipped.
 
 ## Install
 
 ```sh
 # From crates.io
-cargo install sql-dialect-fmt --version 1.29.0 --locked
+cargo install sql-dialect-fmt --version 1.29.2 --locked
 
 # Directly from this repository
 cargo install --git https://github.com/hjosugi/sql-dialect-fmt sql-dialect-fmt
@@ -42,13 +48,13 @@ brew install sql-dialect-fmt
 CI can use the bundled composite action or the GHCR image.
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1
+- uses: hjosugi/sql-dialect-fmt@v1.29.2
   with:
-    args: "sql/**/*.sql"
+    args: "sql/"
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.0 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
 ```
 
 Try the browser playground from the docs site:
@@ -59,7 +65,7 @@ Try the browser playground from the docs site:
 ```sh
 sql-dialect-fmt query.sql                 # format to stdout
 sql-dialect-fmt --write *.sql             # rewrite files in place
-sql-dialect-fmt --check src/**/*.sql      # non-zero when files are not formatted
+sql-dialect-fmt --check src/              # exit 1: not formatted, 2: could not be formatted
 sql-dialect-fmt --check --diff query.sql  # show a unified diff for unformatted input
 sql-dialect-fmt --lint src/               # lint (SDF001-SDF007): path:line:col findings, exit 1 when any
 cat query.sql | sql-dialect-fmt           # stdin to stdout
@@ -72,6 +78,13 @@ cat query.sql | sql-dialect-fmt --range 40:120  # reformat only statements in a 
 #        --line-ending auto|lf|crlf
 ```
 
+A directory stands for its `*.sql`, `*.snowsql` and `*.sfsql` files. `--check` and `--write` exit
+`2` when a syntax error kept a file from being formatted, so CI and hooks do not pass it silently;
+formatting to stdout passes such input through unchanged and exits `0`.
+
+To keep part of a file as written, put it between `-- fmt: off` and `-- fmt: on` lines. Inside a
+statement that cannot be split there, the whole statement is kept.
+
 The shared defaults are `line_width = 80`, `indent_width = 2`, upper-case keywords, vertical
 top-level `SELECT` items, trailing commas, and automatic preservation of the input line ending.
 CLI, config, LSP, Wasm playground, and VS Code use the same option model and defaults.
@@ -81,7 +94,7 @@ pre-commit users can enable the official hooks:
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.0
+    rev: v1.29.2
     hooks:
       - id: sql-dialect-fmt
 ```
@@ -101,7 +114,7 @@ WebAssembly and formats entirely on your machine.
 
 Then press <kbd>F5</kbd> in `editors/` (or install the packaged VSIX) and run **Format Document** on
 a `.sql` file. Formatting honors keyword case, vertical/automatic SELECT layout, leading/trailing
-commas, line width, line endings, and the active editor indentation.
+commas, line width, and line endings; under a `sql-dialect-fmt.toml`, that file decides them.
 
 ## Development
 
@@ -164,8 +177,7 @@ round-trips verbatim.
 The workspace also includes an LSP server, semantic tokens, hover text, a CLI, and VS Code
 packaging. Tree-sitter sources remain in the repository but are paused outside the active workspace
 and CI. The LSP server discovers and applies the same
-`sql-dialect-fmt.toml` as the CLI (with editor settings layered on top), so an editor formats
-consistently with CI. The headline formatter feature is **magic trailing comma**. See
+`sql-dialect-fmt.toml` as the CLI, so an editor formats consistently with CI. The headline formatter feature is **magic trailing comma**. See
 [ROADMAP.md](ROADMAP.md) for the detailed coverage map.
 
 ## Crates

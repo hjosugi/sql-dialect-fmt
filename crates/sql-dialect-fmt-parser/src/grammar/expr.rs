@@ -98,6 +98,16 @@ pub(super) fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
             lhs = m.complete(p, CAST_EXPR);
             continue;
         }
+        // `<expr> COLLATE '<spec>'`, or a bare collation name (`COLLATE nocase`).
+        if p.nth_contextual(0, ContextualKeyword::Collate)
+            && (p.nth_at(1, STRING) || p.nth_at(1, IDENT) || p.nth_at(1, QUOTED_IDENT))
+        {
+            let m = lhs.precede(p);
+            p.bump_as(CONTEXTUAL_KEYWORD);
+            p.bump_any();
+            lhs = m.complete(p, BIN_EXPR);
+            continue;
+        }
         // Semi-structured / VARIANT path access: `col:path.to.field`, `col:a[0]:b`.
         if p.at(COLON) {
             let m = lhs.precede(p);
@@ -197,6 +207,10 @@ pub(super) fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
                 p.bump_any(); // LIKE / ILIKE / RLIKE / REGEXP
             }
             like_rhs(p);
+            if p.nth_contextual(0, ContextualKeyword::Escape) && p.nth_at(1, STRING) {
+                p.bump_as(CONTEXTUAL_KEYWORD);
+                p.bump(STRING);
+            }
             lhs = m.complete(p, BIN_EXPR);
             continue;
         }
@@ -543,7 +557,7 @@ fn lambda_params(p: &mut Parser) -> CompletedMarker {
     p.bump(L_PAREN);
     if !p.at(R_PAREN) {
         if p.at_name() {
-            name(p);
+            typed_lambda_param(p);
         } else {
             p.error("expected a lambda parameter");
         }
@@ -551,11 +565,23 @@ fn lambda_params(p: &mut Parser) -> CompletedMarker {
             if p.at(R_PAREN) {
                 break;
             }
-            name(p);
+            typed_lambda_param(p);
         }
     }
     p.expect(R_PAREN);
     m.complete(p, LAMBDA_PARAMS)
+}
+
+/// `x` or `x INT` inside a lambda's parentheses.
+fn typed_lambda_param(p: &mut Parser) {
+    let m = p.start();
+    name(p);
+    if p.at_name() {
+        type_name(p);
+        m.complete(p, ALIASED_ARG); // one item of the list, type and all
+    } else {
+        m.abandon(p);
+    }
 }
 
 fn at_keyword_call_name(p: &Parser) -> bool {
@@ -604,18 +630,27 @@ pub(super) fn expr_list(p: &mut Parser) {
 
 pub(super) fn arg_list(p: &mut Parser) {
     let m = p.start();
+    let keywords = [
+        ContextualKeyword::Extract,
+        ContextualKeyword::Substring,
+        ContextualKeyword::Trim,
+        ContextualKeyword::Overlay,
+        ContextualKeyword::Position,
+    ]
+    .into_iter()
+    .find(|&name| p.previous_contextual(name));
     p.bump(L_PAREN);
     // Aggregate quantifier applying to the whole argument list: COUNT(DISTINCT x), ARRAY_AGG(ALL x).
     if p.at(DISTINCT_KW) || p.at(ALL_KW) {
         p.bump_any();
     }
     if !p.at(R_PAREN) {
-        arg(p);
+        call_arg(p, keywords);
         while p.eat(COMMA) {
             if p.at(R_PAREN) {
                 break;
             }
-            arg(p);
+            call_arg(p, keywords);
         }
     }
     if !p.eat(R_PAREN) {
@@ -681,8 +716,63 @@ fn at_argument_order_by(p: &Parser) -> bool {
     argument_has_top_level(p, |p, i| p.nth_at(i, ORDER_KW) && p.nth_at(i + 1, BY_KW))
 }
 
+/// One argument of the call to `keywords`, if that function takes clauses in place of commas.
+fn call_arg(p: &mut Parser, keywords: Option<ContextualKeyword>) {
+    let Some(name) = keywords else {
+        arg(p);
+        return;
+    };
+    let qualified = name == ContextualKeyword::Trim
+        && p.nth_any_contextual(
+            0,
+            &[
+                ContextualKeyword::Both,
+                ContextualKeyword::Leading,
+                ContextualKeyword::Trailing,
+            ],
+        )
+        && !p.nth_at(1, R_PAREN)
+        && !p.nth_at(1, COMMA);
+    let has_clause = argument_has_top_level(p, |p, i| {
+        p.nth_at(i, FROM_KW)
+            || p.nth_at(i, FOR_KW)
+            || p.nth_contextual(i, ContextualKeyword::Placing)
+            || (name == ContextualKeyword::Position && p.nth_at(i, IN_KW))
+    });
+    if !qualified && !has_clause {
+        arg(p);
+        return;
+    }
+    let m = p.start();
+    if qualified {
+        p.bump_as(CONTEXTUAL_KEYWORD); // BOTH / LEADING / TRAILING
+    }
+    if !p.at(FROM_KW) {
+        expr_bp(p, BP_CMP.1); // stop before IN
+    }
+    while p.at(FROM_KW)
+        || p.at(FOR_KW)
+        || p.at(IN_KW)
+        || p.nth_contextual(0, ContextualKeyword::Placing)
+    {
+        p.bump_any();
+        expr_bp(p, BP_CMP.1);
+    }
+    m.complete(p, ALIASED_ARG);
+}
+
 fn arg(p: &mut Parser) {
-    if p.at(STAR) {
+    if p.dialect().supports_lambda_expr() && p.at_name() && p.nth_name(1) && p.nth_at(2, ARROW) {
+        // A typed lambda parameter: `x INT -> x > 0`.
+        let m = p.start();
+        let parameter = p.start();
+        super::name(p);
+        type_name(p);
+        parameter.complete(p, ALIASED_ARG);
+        p.bump(ARROW);
+        expr(p);
+        m.complete(p, LAMBDA_EXPR);
+    } else if p.at(STAR) {
         let m = p.start();
         p.bump(STAR);
         m.complete(p, STAR_EXPR);

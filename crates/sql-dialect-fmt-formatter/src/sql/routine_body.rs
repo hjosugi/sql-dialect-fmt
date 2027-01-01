@@ -4,6 +4,8 @@
 //! language-specific formatters for the body token, always returning `None` when a body cannot be
 //! formatted safely so the caller can keep the original token verbatim.
 
+use crate::output::OutputGuard;
+
 #[cfg(feature = "embedded-javascript")]
 use biome_formatter::{IndentStyle, IndentWidth, LineWidth};
 #[cfg(feature = "embedded-javascript")]
@@ -20,68 +22,11 @@ use ruff_formatter::{
 use ruff_python_formatter::{format_module_source, PyFormatOptions};
 use sql_dialect_fmt_syntax::{SyntaxKind::*, SyntaxNode, SyntaxToken};
 
-use crate::doc::{print, PrintOptions};
+use crate::doc::PrintOptions;
 
-use super::{lower_source, Ctx};
+use std::ops::Range;
 
-/// Embedded routine bodies formatted during the multiline-token safety pass. Lowering consumes
-/// these values instead of running the embedded formatter a second time.
-#[derive(Default)]
-pub(crate) struct PreparedRoutineBodies {
-    bodies: Vec<(usize, String)>,
-}
-
-impl PreparedRoutineBodies {
-    pub(super) fn take_for_node(&mut self, node: &SyntaxNode) -> Self {
-        let range = node.text_range();
-        let start = usize::from(range.start());
-        let end = usize::from(range.end());
-        let mut inside = Vec::new();
-        let mut outside = Vec::new();
-        for body in self.bodies.drain(..) {
-            if (start..end).contains(&body.0) {
-                inside.push(body);
-            } else {
-                outside.push(body);
-            }
-        }
-        self.bodies = outside;
-        Self { bodies: inside }
-    }
-
-    pub(super) fn take(&mut self, token: &SyntaxToken) -> Option<String> {
-        let offset = usize::from(token.text_range().start());
-        let index = self
-            .bodies
-            .iter()
-            .position(|(candidate, _)| *candidate == offset)?;
-        Some(self.bodies.swap_remove(index).1)
-    }
-}
-
-/// Prepare every multiline token whose trailing whitespace would otherwise be exposed to the
-/// generic printer. Unsupported or invalid token shapes return `None`, requiring byte-verbatim
-/// fallback. Supported routine bodies are formatted once and cached for the lowering pass.
-pub(crate) fn prepare_routine_bodies_with_trailing_space(
-    root: &SyntaxNode,
-    ctx: Ctx,
-) -> Option<PreparedRoutineBodies> {
-    let mut prepared = PreparedRoutineBodies::default();
-    for token in root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| {
-            !token.kind().is_trivia()
-                && crate::multiline_token_has_line_trailing_space(token.text())
-        })
-    {
-        let formatted = format_token_with_trailing_space(&token, ctx)?;
-        prepared
-            .bodies
-            .push((usize::from(token.text_range().start()), formatted));
-    }
-    Some(prepared)
-}
+use super::{kept, lower_source, Ctx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RoutineBodyLanguage {
@@ -143,12 +88,13 @@ pub(super) fn is_routine_header_word(token: &SyntaxToken) -> bool {
 }
 
 pub(super) fn format_embedded_body_token(
-    text: &str,
+    token: &SyntaxToken,
     language: RoutineBodyLanguage,
     ctx: Ctx,
 ) -> Option<String> {
+    let text = token.text();
     match language {
-        RoutineBodyLanguage::Sql => format_embedded_sql_body_token(text, ctx),
+        RoutineBodyLanguage::Sql => format_embedded_sql_body_token(token, ctx),
         RoutineBodyLanguage::Javascript => format_embedded_javascript_body_token(text, ctx),
         RoutineBodyLanguage::Python => format_embedded_python_body_token(text, ctx),
         RoutineBodyLanguage::Java | RoutineBodyLanguage::Scala => {
@@ -162,6 +108,7 @@ const ROUTINE_HEADER_WORDS: &[&str] = &[
     "artifact_repository",
     "called",
     "caller",
+    "comment",
     "copy",
     "external_access_integrations",
     "handler",
@@ -532,7 +479,8 @@ fn ensure_newline_before(out: &mut String) {
     }
 }
 
-fn format_embedded_sql_body_token(text: &str, ctx: Ctx) -> Option<String> {
+fn format_embedded_sql_body_token(token: &SyntaxToken, ctx: Ctx) -> Option<String> {
+    let text = token.text();
     let body = body_token_content(text)?;
     let source = body.trim();
     if source.is_empty() {
@@ -541,36 +489,68 @@ fn format_embedded_sql_body_token(text: &str, ctx: Ctx) -> Option<String> {
     if text.starts_with('\'') && !is_sql_scripting_body(source) {
         return None;
     }
+    // Where to report a problem: inside the body when its offsets are the file's, else the token.
+    let start = usize::from(token.text_range().start());
+    let inside = text
+        .starts_with("$$")
+        .then(|| start + 2 + (body.len() - body.trim_start().len()));
+    let leave = |at: Range<usize>, reason: String| {
+        // A body that is not statements (the expression of a function) is not expected to parse.
+        if starts_a_statement(source) {
+            let range = match inside {
+                Some(offset) => at.start + offset..at.end + offset,
+                None => start..start + text.len(),
+            };
+            kept::report(range, reason);
+        }
+        None
+    };
     let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
         source,
         sql_dialect_fmt_lexer::LexOptions::default()
             .with_dialect(ctx.dialect)
             .with_param_types(ctx.param_types),
     );
-    if !lexed.errors.is_empty()
-        || lexed.tokens.iter().any(|token| {
-            !token.kind.is_trivia() && crate::multiline_token_has_line_trailing_space(token.text)
-        })
-    {
-        return None;
+    if let Some(error) = lexed.errors.first() {
+        return leave(
+            error.range(),
+            format!("routine body left as written: {}", error.message),
+        );
     }
 
+    let mut guard = OutputGuard::from_lexed(&lexed);
     let parse = sql_dialect_fmt_parser::parse_lexed(source, ctx.dialect, lexed);
-    if !parse.errors().is_empty() {
-        return None;
+    if let Some(error) = parse.errors().first() {
+        return leave(
+            error.range(),
+            format!("routine body left as written: {}", error.message),
+        );
     }
-    let doc = lower_source(&parse.syntax(), ctx);
-    let formatted = print(
+    let root = parse.syntax();
+    guard.record_text_rewrite_permissions(&root, token_text_may_be_reformatted);
+    let mark = kept::mark();
+    let doc = lower_source(&root, ctx, false);
+    let formatted = crate::print_keeping_values(
         &doc,
         &PrintOptions {
             line_width: ctx.line_width,
             indent_width: ctx.indent_width,
             use_tabs: ctx.use_tabs,
         },
+        ctx.dialect,
+        ctx.param_types,
+        &[],
     );
-    if formatted.is_empty() {
-        None
+    // A body gets the same check as a file: no token or `;` of it may be lost or invented.
+    if formatted.is_empty() || !guard.accepts(&formatted, ctx.dialect, ctx.param_types, &[]) {
+        kept::forget_since(mark);
+        leave(0..source.len(), format!("routine body {}", kept::REJECTED))
     } else {
+        // Statements left as written inside the body are at their place in it.
+        match inside {
+            Some(offset) => kept::shift_since(mark, offset),
+            None => kept::forget_since(mark),
+        }
         let formatted = formatted.trim_end();
         if text.starts_with("$$") {
             Some(format!("$$\n{formatted}\n$$"))
@@ -581,6 +561,17 @@ fn format_embedded_sql_body_token(text: &str, ctx: Ctx) -> Option<String> {
             ))
         }
     }
+}
+
+fn starts_a_statement(source: &str) -> bool {
+    const STARTS: &[&str] = &[
+        "alter", "begin", "call", "create", "declare", "delete", "drop", "execute", "grant",
+        "insert", "merge", "select", "set", "update", "with",
+    ];
+    source
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .find(|word| !word.is_empty())
+        .is_some_and(|word| STARTS.contains(&word.to_ascii_lowercase().as_str()))
 }
 
 fn is_sql_scripting_body(source: &str) -> bool {
@@ -630,12 +621,4 @@ fn routine_body_language_for_token(token: &SyntaxToken) -> Option<RoutineBodyLan
         previous = Some(candidate.kind());
     }
     None
-}
-
-/// Format a multiline token with trailing whitespace only when it is the body of a supported
-/// routine and the declared language formatter accepts it. The caller caches the returned body so
-/// the safety pass and lowering pass share one embedded-formatter invocation.
-fn format_token_with_trailing_space(token: &SyntaxToken, ctx: Ctx) -> Option<String> {
-    let language = routine_body_language_for_token(token)?;
-    format_embedded_body_token(token.text(), language, ctx)
 }

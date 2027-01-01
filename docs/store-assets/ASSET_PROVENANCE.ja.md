@@ -6,6 +6,5 @@
 extension iconは組み込みのOpenAI画像生成workflowを使い、このrepository専用に作成しました。
 外部logo、screenshot、顧客data、stock assetは入力していません。
 
-syntax highlighting screenshotは`source/vscode-syntax-demo.html`をbrowserで決定的にrenderした
-ものです。架空のworkspace名とdemo SQLだけを含み、private dataやthird-party artworkなしで
-再生成できます。
+syntax highlighting screenshotは、packageした拡張を使い捨てのprofileのVisual Studio Codeで
+動かして撮ったものです。架空のworkspaceと、このformatterで整形したdemo SQLだけを含みます。

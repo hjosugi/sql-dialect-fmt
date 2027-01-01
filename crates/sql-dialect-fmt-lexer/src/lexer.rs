@@ -248,8 +248,18 @@ impl<'a, 'cfg> Lexer<'a, 'cfg> {
                     self.push(SyntaxKind::FILE_URI, start);
                 }
                 c if is_ident_start(c) => {
-                    self.eat_while(is_ident_continue);
+                    self.identifier();
                     self.push(SyntaxKind::IDENT, start);
+                }
+                b'&' if self.substitution_len().is_some() => {
+                    self.identifier();
+                    self.push(SyntaxKind::IDENT, start);
+                }
+                // A SnowSQL command (`!set`, `!source`, ...) is a line for the client, not SQL:
+                // it is kept as written, on its own line.
+                b'!' if self.client_command_at() => {
+                    self.line_comment_from(1);
+                    self.push(SyntaxKind::COMMENT, start);
                 }
                 _ => self.operator(start),
             }
@@ -274,6 +284,78 @@ impl<'a, 'cfg> Lexer<'a, 'cfg> {
     /// handled by [`Self::string_body`] instead.
     fn file_uri(&mut self) {
         self.eat_while(|c| !c.is_ascii_whitespace() && c != b';');
+    }
+
+    /// Consume an identifier, including any SnowSQL substitutions spliced into it
+    /// (`db_&env`, `&{schema}_raw`).
+    fn identifier(&mut self) {
+        loop {
+            self.eat_while(is_ident_continue);
+            match self.substitution_len() {
+                Some(len) => self.pos += len,
+                None => return,
+            }
+        }
+    }
+
+    /// The length of a SnowSQL `&name` or `&{name}` substitution starting here.
+    fn substitution_len(&self) -> Option<usize> {
+        if self.options.dialect != Dialect::Snowflake || self.peek() != b'&' {
+            return None;
+        }
+        let braced = self.peek_at(1) == b'{';
+        let name = if braced { 2 } else { 1 };
+        if !is_ident_start(self.peek_at(name)) {
+            return None;
+        }
+        let mut end = name + 1;
+        while is_ident_continue(self.peek_at(end)) {
+            end += 1;
+        }
+        match (braced, self.peek_at(end)) {
+            (true, b'}') => Some(end + 1),
+            (true, _) => None,
+            (false, _) => Some(end),
+        }
+    }
+
+    /// Whether a SnowSQL command starts here: `!` and a command name, first on its line. The
+    /// names keep `model!predict(...)` and `!=` apart from it.
+    fn client_command_at(&self) -> bool {
+        const COMMANDS: &[&str] = &[
+            "abort",
+            "connect",
+            "define",
+            "edit",
+            "exit",
+            "help",
+            "options",
+            "pause",
+            "print",
+            "queries",
+            "quit",
+            "rehash",
+            "result",
+            "set",
+            "source",
+            "spool",
+            "system",
+            "variables",
+        ];
+        if self.options.dialect != Dialect::Snowflake {
+            return false;
+        }
+        let first_on_line = self.bytes[..self.pos]
+            .iter()
+            .rev()
+            .take_while(|&&c| c != b'\n' && c != b'\r')
+            .all(|&c| c == b' ' || c == b'\t');
+        let name: String = self.bytes[self.pos + 1..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .map(|&c| c.to_ascii_lowercase() as char)
+            .collect();
+        first_on_line && COMMANDS.contains(&name.as_str())
     }
 
     /// Consume `--`/`//` and the rest of the physical line (not the newline itself).

@@ -21,6 +21,7 @@
 //! backwards compatible.
 
 pub mod doc;
+mod kept;
 mod output;
 mod params;
 pub mod range;
@@ -28,12 +29,15 @@ mod sql;
 
 #[doc(inline)]
 pub use doc::{print, Doc, PrintOptions};
+pub use kept::Kept;
 pub use params::{substitute_params, substitute_params_with};
 pub use range::{format_range, RangeEdit};
 pub use sql_dialect_fmt_lexer::{ParamTypes, PlaceholderMatcher};
 
 /// Custom placeholder matchers threaded through one format call (see [`PlaceholderMatcher`]).
 pub type Placeholders<'a> = &'a [&'a dyn PlaceholderMatcher];
+use std::ops::Range;
+
 use sql_dialect_fmt_parser::ParseError;
 pub use sql_dialect_fmt_syntax::Dialect;
 
@@ -438,7 +442,61 @@ pub fn format_with_diagnostics_and_placeholders(
         }
         return result;
     }
-    format_plain_with_diagnostics(source, options, 0, placeholders)
+    format_plain_with_diagnostics(source, options, 0, placeholders, true)
+}
+
+/// Like [`format_with_diagnostics_and_placeholders()`], also listing the statements and routine
+/// bodies that were left as written although they parse.
+pub fn format_reporting(
+    source: &str,
+    options: &FormatOptions,
+    placeholders: Placeholders<'_>,
+) -> (FormatResult, Vec<Kept>) {
+    kept::collect(|| format_with_diagnostics_and_placeholders(source, options, placeholders))
+}
+
+/// Format `source[range]` on its own, as part of `source`: nothing is terminated that the whole
+/// document would leave open.
+fn format_fragment(source: &str, range: Range<usize>, options: &FormatOptions) -> Option<String> {
+    if let Some(regions) = directive_regions(source) {
+        if regions
+            .iter()
+            .any(|region| !region.enabled && region.start < range.end && range.start < region.end)
+        {
+            return None;
+        }
+    }
+    let terminate_last = terminable_from(source, options, &[]) <= range.end;
+    let mut options = *options;
+    if options.line_ending == LineEnding::Auto && source.contains("\r\n") {
+        options.line_ending = LineEnding::Crlf;
+    }
+    let block = source.get(range)?;
+    Some(format_plain_with_diagnostics(block, &options, 0, &[], terminate_last).formatted)
+}
+
+/// From which offset on a `;` may be written although the source has none there: where only
+/// comments follow. Never, in a Jinja / dbt template.
+fn terminable_from(source: &str, options: &FormatOptions, placeholders: Placeholders<'_>) -> usize {
+    let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
+        source,
+        sql_dialect_fmt_lexer::LexOptions::default()
+            .with_dialect(options.dialect)
+            .with_param_types(options.param_types)
+            .with_custom_placeholders(placeholders),
+    );
+    let mut offset = 0;
+    let mut after_code = 0;
+    for token in &lexed.tokens {
+        if sql::is_template_token(token.kind, token.text) {
+            return usize::MAX;
+        }
+        offset += token.text.len();
+        if !token.kind.is_trivia() {
+            after_code = offset;
+        }
+    }
+    after_code
 }
 
 fn format_plain_with_diagnostics(
@@ -446,6 +504,7 @@ fn format_plain_with_diagnostics(
     options: &FormatOptions,
     base_offset: usize,
     placeholders: Placeholders<'_>,
+    terminate_last: bool,
 ) -> FormatResult {
     let ctx = options.ctx();
     let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
@@ -473,18 +532,19 @@ fn format_plain_with_diagnostics(
     }
     let root = parse.syntax();
     output_guard.record_text_rewrite_permissions(&root, sql::token_text_may_be_reformatted);
-    let doc = if has_multiline_trailing_space {
-        let Some(prepared) = sql::prepare_routine_bodies_with_trailing_space(&root, ctx) else {
-            return FormatResult {
-                formatted: source.to_string(),
-                parse_errors,
-            };
-        };
-        sql::lower_source_with_prepared(&root, ctx, prepared)
+    let mark = kept::mark();
+    let doc = sql::lower_source(&root, ctx, terminate_last);
+    let printed = if has_multiline_trailing_space {
+        print_keeping_values(
+            &doc,
+            &options.print_options(),
+            ctx.dialect,
+            ctx.param_types,
+            placeholders,
+        )
     } else {
-        sql::lower_source(&root, ctx)
+        print(&doc, &options.print_options())
     };
-    let printed = print(&doc, &options.print_options());
     let formatted = output::finalize_candidate(
         &printed,
         source,
@@ -494,15 +554,51 @@ fn format_plain_with_diagnostics(
         placeholders,
     );
     if !output_guard.accepts(&formatted, ctx.dialect, ctx.param_types, placeholders) {
+        kept::forget_since(mark);
+        kept::report(0..source.len(), kept::REJECTED);
+        kept::shift_since(mark, base_offset);
         return FormatResult {
             formatted: source.to_string(),
             parse_errors,
         };
     }
+    kept::shift_since(mark, base_offset);
     FormatResult {
         formatted,
         parse_errors,
     }
+}
+
+/// [`print`], leaving the spaces at line ends inside quoted values: they are part of the value.
+pub(crate) fn print_keeping_values(
+    doc: &Doc,
+    print_options: &PrintOptions,
+    dialect: Dialect,
+    param_types: Option<ParamTypes>,
+    placeholders: Placeholders<'_>,
+) -> String {
+    let raw = doc::print_untrimmed(doc, print_options);
+    let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
+        &raw,
+        sql_dialect_fmt_lexer::LexOptions::default()
+            .with_dialect(dialect)
+            .with_param_types(param_types)
+            .with_custom_placeholders(placeholders),
+    );
+    let mut keep = Vec::new();
+    let mut offset = 0;
+    for token in &lexed.tokens {
+        if !token.kind.is_trivia() {
+            keep.extend(
+                token
+                    .text
+                    .match_indices('\n')
+                    .map(|(index, _)| offset + index),
+            );
+        }
+        offset += token.text.len();
+    }
+    doc::finalize(raw, &keep)
 }
 
 fn format_directive_regions(
@@ -511,13 +607,72 @@ fn format_directive_regions(
     placeholders: Placeholders<'_>,
 ) -> Option<FormatResult> {
     let regions = directive_regions(source)?;
+    let mark = kept::mark();
+    let result = format_regions(source, options, placeholders, &regions);
+    if result.parse_errors.is_empty() {
+        return Some(result);
+    }
+    // A `fmt: off` inside a statement can leave pieces that do not parse on their own. Keep that
+    // whole statement instead, and format the others.
+    let widened = widen_to_statements(source, options, placeholders, &regions);
+    if widened.is_empty() {
+        return Some(result);
+    }
+    kept::forget_since(mark);
+    for range in &widened.statements {
+        kept::report(range.0..range.1, kept::OFF_INSIDE_STATEMENT);
+    }
+    Some(format_regions(
+        source,
+        options,
+        placeholders,
+        &widened.regions,
+    ))
+}
+
+fn format_regions(
+    source: &str,
+    options: &FormatOptions,
+    placeholders: Placeholders<'_>,
+    regions: &[FormatRegion],
+) -> FormatResult {
     let mut formatted = String::new();
     let mut parse_errors = Vec::new();
+    let terminable = terminable_from(source, options, placeholders);
     for region in regions {
         let text = &source[region.start..region.end];
         if region.enabled {
-            let result = format_plain_with_diagnostics(text, options, region.start, placeholders);
-            formatted.push_str(&result.formatted);
+            let result = format_plain_with_diagnostics(
+                text,
+                options,
+                region.start,
+                placeholders,
+                terminable <= region.end,
+            );
+            // Each region is formatted on its own, which drops the blank lines at its edges; the
+            // ones that set a protected block off are the author's.
+            let head = &text[..text.len() - text.trim_start().len()];
+            let tail = &text[text.trim_end().len()..];
+            let (after_block, before_block) = (region.start > 0, region.end < source.len());
+            if result.formatted == text {
+                formatted.push_str(text);
+            } else if text.trim().is_empty() {
+                if after_block && before_block && !text.is_empty() {
+                    formatted.push('\n');
+                }
+            } else {
+                // A widened protected block can end in the middle of a line.
+                if after_block && !formatted.ends_with('\n') {
+                    formatted.push('\n');
+                }
+                if after_block && head.contains('\n') {
+                    formatted.push('\n');
+                }
+                formatted.push_str(&result.formatted);
+                if before_block && tail.matches('\n').count() > 1 {
+                    formatted.push('\n');
+                }
+            }
             parse_errors.extend(result.parse_errors);
         } else {
             formatted.push_str(text);
@@ -528,10 +683,10 @@ fn format_directive_regions(
         error.line_column = Some(index.line_column(error.offset));
     }
     let formatted = output::apply_line_ending(&formatted, source, options.line_ending);
-    Some(FormatResult {
+    FormatResult {
         formatted,
         parse_errors,
-    })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -617,6 +772,128 @@ fn directive_regions(source: &str) -> Option<Vec<FormatRegion>> {
     saw_directive.then_some(regions)
 }
 
+/// Protected regions moved out to whole statements.
+struct Widened {
+    regions: Vec<FormatRegion>,
+    /// The statements that are kept for that.
+    statements: Vec<(usize, usize)>,
+}
+
+impl Widened {
+    /// Whether no edge fell inside a statement, or the file does not parse.
+    fn is_empty(&self) -> bool {
+        self.statements.is_empty()
+    }
+}
+
+/// Move the edges of protected regions that fall inside a statement out to where the statement
+/// begins and ends.
+fn widen_to_statements(
+    source: &str,
+    options: &FormatOptions,
+    placeholders: Placeholders<'_>,
+    regions: &[FormatRegion],
+) -> Widened {
+    let mut result = Widened {
+        regions: Vec::new(),
+        statements: Vec::new(),
+    };
+    let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
+        source,
+        sql_dialect_fmt_lexer::LexOptions::default()
+            .with_dialect(options.dialect)
+            .with_param_types(options.param_types)
+            .with_custom_placeholders(placeholders),
+    );
+    if !lexed.errors.is_empty() {
+        return result;
+    }
+    let parse = sql_dialect_fmt_parser::parse_lexed(source, options.dialect, lexed);
+    if !parse.errors().is_empty() {
+        return result;
+    }
+    // Each statement, from its first word to its last one or its `;`.
+    let statements: Vec<(usize, usize)> = parse
+        .syntax()
+        .children()
+        .filter_map(|statement| {
+            let mut words = statement
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia());
+            let first = words.next()?;
+            let last = words.last().unwrap_or_else(|| first.clone());
+            let semicolon = std::iter::successors(last.next_token(), |token| token.next_token())
+                .find(|token| !token.kind().is_trivia())
+                .filter(|token| token.kind() == sql_dialect_fmt_syntax::SyntaxKind::SEMICOLON);
+            Some((
+                usize::from(first.text_range().start()),
+                usize::from(semicolon.unwrap_or(last).text_range().end()),
+            ))
+        })
+        .collect();
+    let cut = |edge: usize| {
+        statements
+            .iter()
+            .position(|&(from, to)| from < edge && edge < to)
+    };
+
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    for region in regions.iter().filter(|region| !region.enabled) {
+        let (mut start, mut end) = (region.start, region.end);
+        if let Some(index) = cut(start) {
+            // From the start of the line, unless another statement is on it.
+            let from = statements[index].0;
+            let line = source[..from].rfind('\n').map_or(0, |newline| newline + 1);
+            let taken = index
+                .checked_sub(1)
+                .map_or(0, |before| statements[before].1);
+            start = if taken > line { from } else { line };
+            result.statements.push(statements[index]);
+        }
+        if let Some(index) = cut(end) {
+            let to = statements[index].1;
+            let line = source[to..]
+                .find('\n')
+                .map_or(source.len(), |newline| to + newline + 1);
+            let taken = statements
+                .get(index + 1)
+                .map_or(source.len(), |&(from, _)| from);
+            end = if taken < line { to } else { line };
+            result.statements.push(statements[index]);
+        }
+        match protected.last_mut() {
+            Some(previous) if start <= previous.1 => previous.1 = previous.1.max(end),
+            _ => protected.push((start, end)),
+        }
+    }
+    result.statements.dedup();
+    let mut done = 0;
+    for (start, end) in protected {
+        if done < start {
+            result.regions.push(FormatRegion {
+                start: done,
+                end: start,
+                enabled: true,
+            });
+        }
+        result.regions.push(FormatRegion {
+            start,
+            end,
+            enabled: false,
+        });
+        done = end;
+    }
+    if done < source.len() {
+        result.regions.push(FormatRegion {
+            start: done,
+            end: source.len(),
+            enabled: true,
+        });
+    }
+    result
+}
+
 #[derive(Clone, Copy)]
 enum FormatDirective {
     Off,
@@ -638,6 +915,37 @@ fn format_directive(line: &str) -> Option<FormatDirective> {
         }
     }
     None
+}
+
+/// Whether `comment` would switch formatting off or on if it were on a line of its own.
+pub(crate) fn reads_as_directive(comment: &str) -> bool {
+    format_directive(comment).is_some()
+}
+
+/// The first of `errors` in each statement of `source`: what follows it there is mostly the parser
+/// finding its way again, on lines with nothing wrong. `errors` are in the order of `offset`.
+pub fn first_error_per_statement<T>(
+    source: &str,
+    dialect: Dialect,
+    errors: impl IntoIterator<Item = T>,
+    offset: impl Fn(&T) -> usize,
+) -> Vec<T> {
+    let mut at = 0;
+    let mut ends = Vec::new();
+    for token in sql_dialect_fmt_lexer::tokenize_for_dialect(source, dialect).tokens {
+        if token.kind == sql_dialect_fmt_syntax::SyntaxKind::SEMICOLON {
+            ends.push(at);
+        }
+        at += token.text.len();
+    }
+    let mut last = None;
+    errors
+        .into_iter()
+        .filter(|error| {
+            let statement = ends.partition_point(|&end| end < offset(error));
+            last.replace(statement) != Some(statement)
+        })
+        .collect()
 }
 
 fn adjust_parse_errors(errors: &mut [ParseError], base_offset: usize) {

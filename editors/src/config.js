@@ -66,21 +66,108 @@ const FORMATTER_DEFAULTS = Object.freeze({
   expressionWidth: null,
 });
 
-function readFormatterOptions(config, editorOptions = {}) {
-  const configuredIndent = normalizeInteger(
-    config.get("indentWidth", FORMATTER_DEFAULTS.indentWidth),
-    FORMATTER_DEFAULTS.indentWidth,
-  );
-  const useEditorIndentation = config.get("useEditorIndentation", true) !== false;
-  const editorIndent = normalizeInteger(editorOptions.tabSize, configuredIndent);
+const EXPLICIT_SCOPES = Object.freeze([
+  "globalValue",
+  "workspaceValue",
+  "workspaceFolderValue",
+  "globalLanguageValue",
+  "workspaceLanguageValue",
+  "workspaceFolderLanguageValue",
+]);
 
+// `get()` falls back to the schema default, so only `inspect()` tells what the user set.
+function isExplicit(config, key) {
+  const inspection = typeof config.inspect === "function" ? config.inspect(key) : null;
+  return inspection
+    ? EXPLICIT_SCOPES.some((scope) => inspection[scope] !== undefined)
+    : config.get(key) !== undefined;
+}
+
+// What the language server should layer over `sql-dialect-fmt.toml`: only what the user set.
+// Sending the schema defaults too would override every project's config file.
+function readExplicitSettings(config) {
+  const options = readFormatterOptions(config);
+  const settings = Object.fromEntries(
+    Object.entries(options).filter(([key]) => isExplicit(config, key)),
+  );
+  // The empty choice follows the file's language, like leaving it unset.
+  if (!String(config.get("dialect") ?? "").trim()) {
+    delete settings.dialect;
+  }
+  // The legacy boolean reaches the server as `keywordCase`.
+  if (isExplicit(config, "uppercaseKeywords")) {
+    settings.keywordCase = options.keywordCase;
+  }
+  for (const key of ["useEditorIndentation", "lint"]) {
+    if (isExplicit(config, key)) {
+      settings[key] = config.get(key);
+    }
+  }
+  return settings;
+}
+
+// The `sql-dialect-fmt.toml` spelling of each formatter setting.
+const TOML_KEYS = Object.freeze({
+  dialect: "dialect",
+  lineWidth: "line_width",
+  indentWidth: "indent_width",
+  keywordCase: "keyword_case",
+  dataTypeCase: "data_type_case",
+  functionCase: "function_case",
+  identifierCase: "identifier_case",
+  selectItemLayout: "select_item_layout",
+  commaStyle: "comma_style",
+  lineEnding: "line_ending",
+  logicalOperatorNewline: "logical_operator_newline",
+  denseOperators: "dense_operators",
+  useTabs: "use_tabs",
+  newlineBeforeSemicolon: "newline_before_semicolon",
+  linesBetweenQueries: "lines_between_queries",
+  expressionWidth: "expression_width",
+});
+
+function toToml(settings) {
+  return Object.entries(TOML_KEYS)
+    .filter(([key]) => settings[key] !== undefined && settings[key] !== null)
+    .map(([key, name]) => `${name} = ${JSON.stringify(settings[key])}`)
+    .join("\n");
+}
+
+/**
+ * The configuration layers under (`base`) and over (`user`) the project's `sql-dialect-fmt.toml`.
+ *
+ * With a project file, it decides the style, so the editor writes what the command line and the
+ * rest of the team get; the user's settings only name a dialect the file leaves out. Without one,
+ * the user's settings apply. `useEditorIndentation` is an explicit request to differ, either way.
+ */
+function readLayers(config, editorOptions = {}, languageDialect, hasProject = false) {
+  const explicit = readExplicitSettings(config);
+  const tabSize = normalizeInteger(editorOptions.tabSize, null);
+  const indentation =
+    config.get("useEditorIndentation") === true && tabSize ? { indentWidth: tabSize } : {};
+  if (hasProject) {
+    return {
+      base: toToml({ dialect: explicit.dialect ?? languageDialect }),
+      user: toToml(indentation),
+    };
+  }
+  return {
+    base: toToml({ dialect: languageDialect }),
+    user: toToml({ ...explicit, ...indentation }),
+  };
+}
+
+function readFormatterOptions(config) {
   return {
     dialect: readDialect(config),
     lineWidth: normalizeInteger(
       config.get("lineWidth", FORMATTER_DEFAULTS.lineWidth),
       FORMATTER_DEFAULTS.lineWidth,
     ),
-    indentWidth: useEditorIndentation ? editorIndent : configuredIndent,
+    indentWidth: normalizeInteger(
+      config.get("indentWidth", FORMATTER_DEFAULTS.indentWidth),
+      FORMATTER_DEFAULTS.indentWidth,
+    ),
     keywordCase: readKeywordCase(config),
     dataTypeCase: enumValue(
       config.get("dataTypeCase"),
@@ -136,20 +223,7 @@ function readDialect(config) {
 
 function readKeywordCase(config) {
   // Preserve the old boolean setting only when `keywordCase` has not been explicitly configured.
-  // VS Code's inspect() distinguishes a schema default from a user/workspace/language override.
-  const inspection = typeof config.inspect === "function" ? config.inspect("keywordCase") : null;
-  const explicitlyConfigured = inspection
-    ? [
-        "globalValue",
-        "workspaceValue",
-        "workspaceFolderValue",
-        "globalLanguageValue",
-        "workspaceLanguageValue",
-        "workspaceFolderLanguageValue",
-      ].some((key) => inspection[key] !== undefined)
-    : config.get("keywordCase") !== undefined;
-
-  if (!explicitlyConfigured && config.get("uppercaseKeywords", true) === false) {
+  if (!isExplicit(config, "keywordCase") && config.get("uppercaseKeywords", true) === false) {
     return "preserve";
   }
   return enumValue(
@@ -170,11 +244,17 @@ function normalizeInteger(value, fallback) {
 }
 
 function optionalPositiveInteger(value) {
+  if (value === null || value === "") {
+    return null; // `Number()` would turn these into 0.
+  }
   const number = Number(value);
   return Number.isInteger(number) && number > 0 ? number : null;
 }
 
 function optionalNonNegativeInteger(value) {
+  if (value === null || value === "") {
+    return null; // `Number()` would turn these into 0.
+  }
   const number = Number(value);
   return Number.isInteger(number) && number >= 0 ? number : null;
 }
@@ -182,5 +262,8 @@ function optionalNonNegativeInteger(value) {
 module.exports = {
   DIALECTS,
   FORMATTER_DEFAULTS,
+  isExplicit,
+  readExplicitSettings,
   readFormatterOptions,
+  readLayers,
 };

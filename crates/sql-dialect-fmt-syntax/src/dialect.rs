@@ -413,13 +413,14 @@ impl Dialect {
         matches!(self, Dialect::Databricks | Dialect::Spark)
     }
 
-    /// Higher-order-function lambdas: `x -> expr` and `(x, y) -> expr`. Spark family, ClickHouse,
-    /// DuckDB, and Trino.
+    /// Higher-order-function lambdas: `x -> expr` and `(x, y) -> expr`. Snowflake, the Spark family,
+    /// ClickHouse, DuckDB, and Trino.
     #[must_use]
     pub fn supports_lambda_expr(self) -> bool {
         matches!(
             self,
-            Dialect::Databricks
+            Dialect::Snowflake
+                | Dialect::Databricks
                 | Dialect::Spark
                 | Dialect::ClickHouse
                 | Dialect::DuckDb
@@ -533,10 +534,13 @@ impl Dialect {
         )
     }
 
-    /// Transact-SQL `SELECT ... INTO <target> FROM ...`.
+    /// `SELECT ... INTO <target>, ... FROM ...`: Transact-SQL, PL/SQL and Snowflake Scripting.
     #[must_use]
     pub fn supports_select_into(self) -> bool {
-        matches!(self, Dialect::TransactSql | Dialect::PlSql)
+        matches!(
+            self,
+            Dialect::TransactSql | Dialect::PlSql | Dialect::Snowflake
+        )
     }
 
     /// `<table> WITH (NOLOCK, ...)` Transact-SQL table hints.
@@ -791,7 +795,7 @@ mod tests {
         assert!(!s.supports_null_safe_eq());
         assert!(!s.supports_lateral_view());
         assert!(!s.supports_delta_table_options());
-        assert!(!s.supports_lambda_expr());
+        assert!(s.supports_lambda_expr());
         assert!(!s.supports_as_of_travel());
         assert!(!s.supports_databricks_query_clauses());
         assert!(!s.supports_delta_commands());

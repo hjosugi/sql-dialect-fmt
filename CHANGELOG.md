@@ -9,6 +9,117 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ## [Unreleased]
 
+## [1.30.0] - 2027-01-01
+
+### Fixed
+
+- **Formatting could change what SQL does.** With a mistyped word (`wehre`), `LIKE ... ESCAPE`, or
+  `COLLATE`, a `;` was inserted in the middle of the statement, turning an `UPDATE` or `DELETE`
+  into one over every row. A `;` is now required before anything that is not a statement keyword,
+  the output check compares statement boundaries (also inside routine bodies), and `;` is never
+  added between statements, to SQL function bodies, to selections, or to Jinja / dbt templates.
+  To find statements an older version already cut, run `--check` on the folder with this one: the
+  leftover half is reported as a syntax error.
+- Comments stay on the line they were written on and are no longer merged, repeated, or dropped,
+  including before `AND`/`OR`, after a `;` inside a block, before a `;`, beside brackets, above
+  leading commas, and under a commented clause.
+- A line ending in spaces inside a string or another multi-line value no longer leaves the whole
+  statement unformatted.
+- Leading commas: `CASE`, `MERGE ... SET`, and other items that span lines stay aligned.
+- A blank line after a header or section comment survives.
+- Empty lines inside a statement are no longer removed: between list items, conditions and
+  clauses, and above closing brackets, they stay (collapsed to one).
+- A multi-line `/* */` comment moves as a whole instead of only its first line.
+- Comments on their own lines above a closing bracket stay there, indented with what is inside.
+- A `fmt: off` comment beside code, which does nothing there, is no longer moved onto a line of
+  its own, where it would take effect.
+- `-- fmt: off` inside a statement, such as inside a CTE, no longer refuses the whole file: the
+  statement is kept as written and the others are formatted.
+- `--check` and `--write` exit `2` when a syntax error keeps a file from being formatted, as the
+  help said. They exited `0`, so CI and pre-commit passed such files without showing the message.
+- Snowflake statements that left whole files unformatted are read: `ORDER BY ALL`, `UNSET`,
+  `EXPLAIN`, `EXECUTE TASK` / `ALERT` / `NOTEBOOK` / `JOB SERVICE`, `EXECUTE IMMEDIATE FROM`,
+  staged-file column positions (`t.$1`), `PIVOT ... IN (ANY | subquery)`,
+  `UNPIVOT INCLUDE NULLS`, `FOR UPDATE`, `SEMANTIC_VIEW(...)`, `EXTRACT` / `SUBSTRING` / `TRIM` /
+  `OVERLAY` / `POSITION` keyword arguments, lambdas (typed ones too), `MERGE ... ALL BY NAME`,
+  view column comments and policies, `ls` / `rm`, and anonymous procedures. `CREATE ALERT`,
+  `CLONE ... AT`, `FROM SHARE` and `DATABASE ROLE` are no longer split into one word per line.
+- A comma-separated `FROM` that does not fit on one line puts one table on each line. Long lists,
+  `LATERAL FLATTEN` above all, were packed against one another past the line width.
+- `OPEN`, `CLOSE`, `EXIT`, `LEAVE`, `ITERATE`, `RAISE`, `AWAIT`, `CANCEL`, `ASYNC (...)` and
+  `WHEN OTHER` in Snowflake Scripting follow the keyword case like `BREAK` and `CONTINUE`, and a
+  variable named `break` is no longer up-cased.
+- Language server: a file the project's `exclude` covers is left alone. It was formatted.
+- VS Code: the status bar names the line as it is after formatting, not before.
+- A syntax error is reported once for its statement, in the CLI, the editor and the language
+  server. One mistake listed several lines, most with nothing wrong on them. A name such as
+  `AS 件数` is reported as needing double quotes.
+- `RETURNS`, `LANGUAGE`, `EXECUTE AS` and `AS` written on lines of their own stay there. They were
+  joined whenever they fit on one line.
+- VS Code: warnings stay until what they are about is fixed, and come back when an undo brings the
+  mistake back. Formatting, or any keystroke, removed them all. The underline starts at the place,
+  and a mistake in `sql-dialect-fmt.toml` shows when that file is saved.
+- VS Code: formatting by a language mode's dialect that the command line does not know of says so
+  when CI would then disagree, and how to name the dialect.
+- VS Code: an unquoted `file://` path is no longer coloured as a comment.
+- Language server: what was left as written is a warning in the file, not only a line in the
+  output channel; `$$` bodies keep the editor's colours; a keyword is no longer offered twice.
+- `JOIN ... USING` without `(` no longer panics the parser.
+- `RETURN :x` and `INTO :x` keep the space before the bind variable.
+- VS Code: selections are formatted as whole statements, parsed with the whole document.
+- VS Code: formatting no longer removes the blank lines between statements, and a document's
+  language mode picks the dialect again when `sqlDialectFmt.dialect` is unset.
+- VS Code: in language server mode, `sql-dialect-fmt.toml` is applied again.
+- VS Code: a language server that cannot start is reported once, without popups from the client
+  library; formatting keeps working while it starts.
+- Language server: a `$/cancelRequest` between `shutdown` and `exit` no longer makes it exit with
+  an error.
+
+### Added
+
+- `SELECT ... INTO <targets>` in Snowflake Scripting.
+- Anything left as written is reported: the CLI prints `path:line:col: reason`, counts files left
+  unformatted because of syntax errors, and suggests `-- fmt: off`; the LSP server logs it; the
+  Wasm notes carry it with a kind.
+- `format_reporting` and `Kept` in the formatter crate, and `sql_dialect_fmt_exclude_v1` in Wasm.
+- SnowSQL `!set` (and other client commands) and `&name` / `&{name}` substitutions.
+- VS Code: the bundled formatter follows `sql-dialect-fmt.toml` and shows why anything was left
+  unformatted.
+- Language server: completion offers the names in the file in the typed case; the outline lists
+  common table expressions.
+- `#` comments in MySQL-family highlighting, backtick identifiers, and SnowSQL command lines.
+- VS Code: `exclude` from the project file applies in the editor, and an untitled file uses the
+  workspace's project file.
+
+### Changed
+
+- A `GRANT` or `REVOKE` that fits on one line stays on one.
+- A directory stands for its `*.sql`, `*.snowsql` and `*.sfsql` files, in the CLI, the GitHub
+  action and the pre-commit hooks.
+- The message for a file that cannot be parsed names the dialect it was read as.
+- VS Code: the built-in `SQL` language mode can be formatted; the commands are listed under
+  **Snowflake SQL**; "Open Formatter Settings" opens `sql-dialect-fmt.toml` when it decides the
+  style; every SQL language mode indents by two while typing.
+- Language server: the outline names queries by what they read, and lint messages name the
+  setting that turns the rule off.
+- The formatter crate's `Doc` is `#[non_exhaustive]` and has new variants.
+- `editor.tabSize` no longer overrides the project file or `sqlDialectFmt.indentWidth` unless
+  `sqlDialectFmt.useEditorIndentation` is turned on (it is now off by default). The language server
+  does the same for clients that do not say.
+- VS Code: under a `sql-dialect-fmt.toml`, that file decides the style, as on the command line.
+  The extension's formatting settings are ignored there, except `dialect` when the file names none
+  and `useEditorIndentation`.
+- VS Code: `sqlDialectFmt.dialect` defaults to empty (follow the language mode), Snowflake files
+  default to a tab size of 2, and the settings are split into formatting and language server.
+- A broken `sql-dialect-fmt.toml` is reported instead of formatting with the defaults, with the
+  line and a suggestion for a mistyped key.
+- A routine header or a parenthesized option list that does not fit on one line puts one clause or
+  option on each line.
+- A window function keeps its arguments on one line and wraps inside `OVER (...)`.
+- `SELECT *` and `ORDER BY` ordinal are information, not warnings.
+- Parsing is about three times faster; formatting is faster than 1.29.2.
+- Releases can publish to the VS Code Marketplace with Trusted Publishing (`VSCE_AUTH_MODE=oidc`).
+
 ## [1.29.2] - 2026-12-31
 
 ### Fixed
@@ -848,7 +959,10 @@ preserved, and `format(format(x)) == format(x)`.
 - `sql-dialect-fmt-tree-sitter`, `sql-dialect-fmt-test-fixtures`, and `sql-dialect-fmt-test-support` are
   internal crates and are **not published** to crates.io.
 
-[Unreleased]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.0...HEAD
+[Unreleased]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.30.0...HEAD
+[1.30.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.2...v1.30.0
+[1.29.2]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.1...v1.29.2
+[1.29.1]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.0...v1.29.1
 [1.29.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.28.0...v1.29.0
 [1.28.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.27.0...v1.28.0
 [1.27.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.26.0...v1.27.0

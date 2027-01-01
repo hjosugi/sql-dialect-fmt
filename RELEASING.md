@@ -191,13 +191,15 @@ Reference for when something fails partway, or when a release needs hand-driving
    One-time VS Code Marketplace setup:
 
    - Create/verify the Marketplace publisher used by `editors/package.json`.
-   - Prefer Microsoft Entra ID workload identity for new automation. Configure
+   - Prefer Marketplace Trusted Publishing: create a policy for `release.yml` on the publisher
+     management page and set `VSCE_AUTH_MODE=oidc`
+     ([docs/STORE_PUBLISHING.md](docs/STORE_PUBLISHING.md)). No secret or Azure resource is needed.
+   - Alternatively use Microsoft Entra ID workload identity. Configure
      `VSCE_AUTH_MODE=azure` plus `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and
      optional `AZURE_SUBSCRIPTION_ID` as repository variables or secrets, and grant that managed
      identity Contributor access to the Marketplace publisher.
    - For the simpler PAT path, set secret `VSCE_PAT` and leave `VSCE_AUTH_MODE` unset or `pat`.
-     Global Azure DevOps PATs retire on 2026-12-01, so treat this as the short path rather than the
-     long-term one.
+     Global Azure DevOps PATs retire on 2027-01-27, so this path stops working then.
    - Enable automatic VS Code publishing with repository variable
      `VSCODE_MARKETPLACE_AUTO_PUBLISH=true`.
 
@@ -209,7 +211,10 @@ Reference for when something fails partway, or when a release needs hand-driving
    export VSCE_PAT=...
    scripts/configure-extension-publishing.sh --vscode-auth pat
 
-   # Long-term VS Code auth path. Run instead of the PAT command after the Entra identity
+   # Trusted Publishing, after the policy exists. Run instead of the PAT command.
+   scripts/configure-extension-publishing.sh --vscode-auth oidc
+
+   # Entra ID path. Run instead of the PAT command after the Entra identity
    # has been authorized as a Marketplace publisher contributor.
    export AZURE_CLIENT_ID=...
    export AZURE_TENANT_ID=...

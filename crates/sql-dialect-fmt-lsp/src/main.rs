@@ -12,16 +12,20 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use lsp_server::{Connection, ExtractError, Message, Notification, Request, RequestId, Response};
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use lsp_server::{
+    Connection, ErrorCode, ExtractError, Message, Notification, Request, RequestId, Response,
+};
 use lsp_types::notification::{
-    DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
-    Notification as _, PublishDiagnostics,
+    DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Exit,
+    LogMessage, Notification as _, PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
     HoverRequest, OnTypeFormatting, RangeFormatting, Request as _, SemanticTokensFullDeltaRequest,
-    SemanticTokensFullRequest, SemanticTokensRangeRequest,
+    SemanticTokensFullRequest, SemanticTokensRangeRequest, Shutdown,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
@@ -31,10 +35,11 @@ use lsp_types::{
     DocumentOnTypeFormattingOptions, DocumentOnTypeFormattingParams, DocumentRangeFormattingParams,
     DocumentSymbolOptions, DocumentSymbolParams, DocumentSymbolResponse, FoldingRange,
     FoldingRangeParams, FormattingOptions, Hover, HoverParams, HoverProviderCapability,
-    InitializeParams, OneOf, Position, PositionEncodingKind, PublishDiagnosticsParams, Range,
-    SemanticTokens, SemanticTokensDeltaParams, SemanticTokensFullDeltaResult, SemanticTokensLegend,
-    SemanticTokensOptions, SemanticTokensParams, SemanticTokensRangeParams,
-    SemanticTokensRangeResult, SemanticTokensServerCapabilities, ServerCapabilities,
+    InitializeParams, LogMessageParams, MessageType, OneOf, Position, PositionEncodingKind,
+    PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensDeltaParams,
+    SemanticTokensFullDeltaResult, SemanticTokensLegend, SemanticTokensOptions,
+    SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult,
+    SemanticTokensServerCapabilities, ServerCapabilities, ShowMessageParams,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri, WorkDoneProgressOptions,
     WorkspaceEdit,
 };
@@ -44,9 +49,9 @@ use sql_dialect_fmt_formatter::{
     CommaStyle, FormatOptions, KeywordCase, LineEnding, LogicalOperatorNewline, SelectItemLayout,
 };
 use sql_dialect_fmt_lsp::{
-    apply_change_with_encoding, completion_items, diagnostic_lint_code,
+    apply_change_with_encoding, completion_items, completion_items_at, diagnostic_lint_code,
     diagnostics_with_lint_options, document_symbols_with_encoding, folding_ranges,
-    format_edits_with_encoding, format_range_edits_with_encoding, hover_with_encoding,
+    format_edits_reporting, format_range_edits_with_encoding, hover_with_encoding,
     on_type_formatting_edits_with_encoding, semantic_tokens_range_with_dialect,
     semantic_tokens_with_dialect, token_modifiers, token_types, LintOptions,
     PositionEncoding as NegotiatedPositionEncoding,
@@ -98,13 +103,17 @@ const SETTINGS_SECTION_KEYS: [&str; 3] = ["sqlDialectFmt", "sql-dialect-fmt", "s
 ///
 /// Effective [`FormatOptions`] are resolved per request as **formatter defaults → the nearest
 /// `sql-dialect-fmt.toml` for the document → these editor settings**. Editor settings win, mirroring
-/// how the CLI lets explicit flags override the config file. Keeping the editor overlay as a partial
-/// (rather than pre-merged options) is what lets a project's config file layer underneath it.
+/// how the CLI lets explicit flags override the config file, unless the client asks with
+/// `preferProjectConfig` that a project's file decide the style. Keeping the editor overlay as a
+/// partial (rather than pre-merged options) is what lets a project's config file layer underneath it.
 #[derive(Clone, Debug)]
 struct ServerState {
     editor: FormatterSettings,
     position_encoding: NegotiatedPositionEncoding,
     semantic_result_seq: u64,
+    reported_config_problem: Option<String>,
+    /// What the last format request left as written, to be logged after its response.
+    left_as_written: Vec<String>,
 }
 
 impl ServerState {
@@ -113,6 +122,8 @@ impl ServerState {
             editor: FormatterSettings::default(),
             position_encoding: position_encoding_from_client(params),
             semantic_result_seq: 0,
+            reported_config_problem: None,
+            left_as_written: Vec::new(),
         };
         if let Some(settings) = &params.initialization_options {
             state.apply_settings(settings);
@@ -145,15 +156,25 @@ impl ServerState {
     /// → the document's language id (only when no dialect was set explicitly).
     fn effective_options(&self, uri: &Uri, docs: &Docs) -> FormatOptions {
         let mut options = FormatOptions::default();
-        let mut dialect_set = false;
-        if let Some(config) = discover_config(uri) {
-            dialect_set = config.dialect.is_some();
-            config.apply_to(&mut options);
+        let mut dialect_set = self.editor.dialect.is_some();
+        match discover_config(uri) {
+            Some(config) if self.editor.prefer_project_config == Some(true) => {
+                let dialect_only = FormatterSettings {
+                    dialect: self.editor.dialect.clone(),
+                    ..FormatterSettings::default()
+                };
+                apply_editor_format(&mut options, &dialect_only);
+                dialect_set |= config.dialect.is_some();
+                config.apply_to(&mut options);
+            }
+            config => {
+                if let Some(config) = config {
+                    dialect_set |= config.dialect.is_some();
+                    config.apply_to(&mut options);
+                }
+                apply_editor_format(&mut options, &self.editor);
+            }
         }
-        if self.editor.dialect.is_some() {
-            dialect_set = true;
-        }
-        apply_editor_format(&mut options, &self.editor);
         if !dialect_set {
             if let Some(dialect) = docs
                 .get(uri)
@@ -189,6 +210,8 @@ struct FormatterSettings {
     indent_width: Option<usize>,
     #[serde(alias = "use_editor_indentation")]
     use_editor_indentation: Option<bool>,
+    #[serde(alias = "prefer_project_config")]
+    prefer_project_config: Option<bool>,
     #[serde(alias = "uppercase_keywords")]
     uppercase_keywords: Option<bool>,
     #[serde(alias = "keyword_case")]
@@ -255,6 +278,9 @@ impl FormatterSettings {
         }
         if other.use_editor_indentation.is_some() {
             self.use_editor_indentation = other.use_editor_indentation;
+        }
+        if other.prefer_project_config.is_some() {
+            self.prefer_project_config = other.prefer_project_config;
         }
         if other.uppercase_keywords.is_some() {
             self.uppercase_keywords = other.uppercase_keywords;
@@ -440,12 +466,20 @@ fn apply_editor_format(options: &mut FormatOptions, settings: &FormatterSettings
     }
 }
 
+/// Take the indentation width from the formatting request. Unless the client says which it wants,
+/// that applies only where neither the project file nor the editor settings chose one, so that the
+/// editor agrees with the command line.
 fn apply_request_indentation(
     options: &mut FormatOptions,
     request: &FormattingOptions,
     settings: &FormatterSettings,
+    uri: &Uri,
 ) {
-    if settings.use_editor_indentation.unwrap_or(true) && request.insert_spaces {
+    let use_editor = settings.use_editor_indentation.unwrap_or_else(|| {
+        settings.indent_width.is_none()
+            && discover_config(uri).is_none_or(|config| config.indent_width.is_none())
+    });
+    if use_editor && request.insert_spaces {
         options.indent_width = (request.tab_size as usize).max(1);
     }
 }
@@ -655,11 +689,38 @@ fn main_loop(
     for message in &connection.receiver {
         match message {
             Message::Request(request) => {
-                if connection.handle_shutdown(&request)? {
-                    return Ok(());
+                if request.method == Shutdown::METHOD {
+                    return shut_down(&connection, request.id);
                 }
+                let problem = formatting_config_problem(&request);
                 let response = handle_request(request, &docs, state);
                 connection.sender.send(Message::Response(response))?;
+                for message in state.left_as_written.drain(..) {
+                    connection
+                        .sender
+                        .send(Message::Notification(Notification::new(
+                            LogMessage::METHOD.to_string(),
+                            LogMessageParams {
+                                typ: MessageType::WARNING,
+                                message,
+                            },
+                        )))?;
+                }
+                if let Some(problem) = problem {
+                    // Once per mistake: formatting on save must not repeat it every time.
+                    if state.reported_config_problem.as_ref() != Some(&problem) {
+                        connection
+                            .sender
+                            .send(Message::Notification(Notification::new(
+                                ShowMessage::METHOD.to_string(),
+                                ShowMessageParams {
+                                    typ: MessageType::WARNING,
+                                    message: format!("sql-dialect-fmt: not formatted: {problem}"),
+                                },
+                            )))?;
+                        state.reported_config_problem = Some(problem);
+                    }
+                }
             }
             Message::Notification(notification) => {
                 handle_notification(&connection, notification, &mut docs, state)?;
@@ -668,6 +729,31 @@ fn main_loop(
         }
     }
     Ok(())
+}
+
+/// Acknowledge `shutdown` and wait for `exit`.
+///
+/// Unlike [`Connection::handle_shutdown`], tolerate what clients still send in between: cancelling
+/// the requests in flight there must not turn a clean stop into a failed exit status.
+fn shut_down(connection: &Connection, id: RequestId) -> Result<(), Box<dyn Error + Sync + Send>> {
+    connection
+        .sender
+        .send(Message::Response(Response::new_ok(id, ())))?;
+    loop {
+        match connection.receiver.recv_timeout(Duration::from_secs(30))? {
+            Message::Notification(notification) if notification.method == Exit::METHOD => {
+                return Ok(());
+            }
+            Message::Request(request) => {
+                connection.sender.send(Message::Response(Response::new_err(
+                    request.id,
+                    ErrorCode::InvalidRequest as i32,
+                    "the server is shutting down".to_owned(),
+                )))?;
+            }
+            Message::Notification(_) | Message::Response(_) => {}
+        }
+    }
 }
 
 fn handle_request(request: Request, docs: &Docs, state: &mut ServerState) -> Response {
@@ -711,7 +797,7 @@ fn handle_request(request: Request, docs: &Docs, state: &mut ServerState) -> Res
             Err(response) => *response,
         },
         Completion::METHOD => match cast::<Completion>(request) {
-            Ok((id, params)) => ok(id, completion_request(params)),
+            Ok((id, params)) => ok(id, completion_request(params, docs, state)),
             Err(response) => *response,
         },
         CodeActionRequest::METHOD => match cast::<CodeActionRequest>(request) {
@@ -726,17 +812,97 @@ fn handle_request(request: Request, docs: &Docs, state: &mut ServerState) -> Res
     }
 }
 
+/// Why the project configuration cannot be applied to a formatting request, if it cannot.
+fn formatting_config_problem(request: &Request) -> Option<String> {
+    if ![
+        Formatting::METHOD,
+        RangeFormatting::METHOD,
+        OnTypeFormatting::METHOD,
+    ]
+    .contains(&request.method.as_str())
+    {
+        return None;
+    }
+    let uri = request.params.pointer("/textDocument/uri")?.as_str()?;
+    config_problem(&uri.parse().ok()?)
+}
+
+fn config_problem(uri: &Uri) -> Option<String> {
+    let config_path = sql_dialect_fmt_config::discover(&uri_to_path(uri)?)?;
+    let problem = std::fs::read_to_string(&config_path)
+        .map_err(|err| err.to_string())
+        .and_then(|text| Config::parse(&text))
+        .and_then(|config| exclusions(&config.exclude))
+        .err()?;
+    // Clients cut a long notification off, so what is wrong comes before where.
+    Some(format!(
+        "sql-dialect-fmt.toml: {problem} (in {})",
+        config_path.display()
+    ))
+}
+
+fn exclusions(patterns: &[String]) -> Result<GlobSet, String> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        builder.add(
+            Glob::new(pattern)
+                .map_err(|err| format!("invalid exclude pattern {pattern:?}: {err}"))?,
+        );
+    }
+    builder
+        .build()
+        .map_err(|err| format!("invalid exclude patterns: {err}"))
+}
+
+/// Whether the project's `exclude` covers `uri`, read as the command line walks that directory: a
+/// matching directory takes everything under it.
+fn is_excluded(uri: &Uri) -> bool {
+    let Some(path) = uri_to_path(uri) else {
+        return false;
+    };
+    let Some(config_path) = sql_dialect_fmt_config::discover(&path) else {
+        return false;
+    };
+    let (Ok(config), Some(root)) = (Config::load(&config_path), config_path.parent()) else {
+        return false;
+    };
+    let (Ok(set), Ok(relative)) = (exclusions(&config.exclude), path.strip_prefix(root)) else {
+        return false;
+    };
+    let mut prefix = PathBuf::new();
+    relative.components().any(|part| {
+        prefix.push(part);
+        set.is_match(&prefix)
+    })
+}
+
+/// Whether formatting must not touch `uri`.
+fn leave_alone(uri: &Uri) -> bool {
+    config_problem(uri).is_some() || is_excluded(uri)
+}
+
 fn formatting(
     params: DocumentFormattingParams,
     docs: &Docs,
-    state: &ServerState,
+    state: &mut ServerState,
 ) -> Vec<lsp_types::TextEdit> {
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
     };
+    if leave_alone(&params.text_document.uri) {
+        return Vec::new();
+    }
     let mut options = state.effective_options(&params.text_document.uri, docs);
-    apply_request_indentation(&mut options, &params.options, &state.editor);
-    format_edits_with_encoding(&document.text, &options, state.position_encoding)
+    apply_request_indentation(
+        &mut options,
+        &params.options,
+        &state.editor,
+        &params.text_document.uri,
+    );
+    let (edits, left_as_written) =
+        format_edits_reporting(&document.text, &options, state.position_encoding);
+    state.left_as_written = left_as_written;
+    edits
 }
 
 fn range_formatting(
@@ -747,8 +913,16 @@ fn range_formatting(
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
     };
+    if leave_alone(&params.text_document.uri) {
+        return Vec::new();
+    }
     let mut options = state.effective_options(&params.text_document.uri, docs);
-    apply_request_indentation(&mut options, &params.options, &state.editor);
+    apply_request_indentation(
+        &mut options,
+        &params.options,
+        &state.editor,
+        &params.text_document.uri,
+    );
     format_range_edits_with_encoding(
         &document.text,
         params.range,
@@ -766,8 +940,11 @@ fn on_type_formatting(
     let Some(document) = docs.get(uri) else {
         return Vec::new();
     };
+    if leave_alone(uri) {
+        return Vec::new();
+    }
     let mut options = state.effective_options(uri, docs);
-    apply_request_indentation(&mut options, &params.options, &state.editor);
+    apply_request_indentation(&mut options, &params.options, &state.editor, uri);
     on_type_formatting_edits_with_encoding(
         &document.text,
         params.text_document_position.position,
@@ -856,8 +1033,22 @@ fn document_symbol_request(
     Some(document_symbols_with_encoding(text, &options, state.position_encoding).into())
 }
 
-fn completion_request(_params: CompletionParams) -> Option<CompletionResponse> {
-    Some(completion_items().into())
+fn completion_request(
+    params: CompletionParams,
+    docs: &Docs,
+    state: &ServerState,
+) -> Option<CompletionResponse> {
+    let at = params.text_document_position;
+    let items = match docs.get(&at.text_document.uri) {
+        Some(document) => completion_items_at(
+            &document.text,
+            at.position,
+            state.position_encoding,
+            state.effective_options(&at.text_document.uri, docs).dialect,
+        ),
+        None => completion_items(),
+    };
+    Some(items.into())
 }
 
 fn code_action_request(params: CodeActionParams, docs: &Docs) -> Option<CodeActionResponse> {
@@ -1083,6 +1274,8 @@ mod tests {
             editor: FormatterSettings::default(),
             position_encoding: NegotiatedPositionEncoding::Utf16,
             semantic_result_seq: 0,
+            reported_config_problem: None,
+            left_as_written: Vec::new(),
         }
     }
 
@@ -1330,6 +1523,19 @@ mod tests {
         assert_eq!(options.line_width, 120); // editor override
         assert_eq!(options.indent_width, 8); // still from the config file
         assert_eq!(options.dialect, Dialect::Databricks); // still from the config file
+
+        // A client can ask that the project's file decide the style.
+        state.apply_settings(&serde_json::json!({
+            "sqlDialectFmt": { "preferProjectConfig": true, "dialect": "mysql" }
+        }));
+        let options = state.effective_options(&uri, &Docs::new());
+        assert_eq!(options.line_width, 40);
+        assert_eq!(options.dialect, Dialect::Databricks);
+        // Without a file, the editor's settings still apply.
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let options =
+            state.effective_options(&file_uri(&elsewhere.path().join("query.sql")), &Docs::new());
+        assert_eq!(options.line_width, 120);
     }
 
     #[test]

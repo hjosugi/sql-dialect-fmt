@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "MySQL-family SQL (sql-dialect-fmt)",
+  "scopeName": "source.sql.dialect-fmt.mysql",
+  "patterns": [
+    {
+      "name": "comment.line.number-sign.sql",
+      "match": "#.*$"
+    },
+    {
+      "include": "source.sql.dialect-fmt"
+    }
+  ]
+}

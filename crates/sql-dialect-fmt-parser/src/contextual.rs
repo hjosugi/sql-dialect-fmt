@@ -35,6 +35,40 @@ macro_rules! contextual_keywords {
 }
 
 contextual_keywords! {
+    // Words that matter only in the one place that reads them.
+    Managed => "managed",
+    Include => "include",
+    Exclude => "exclude",
+    Explain => "explain",
+    Verbose => "verbose",
+    Extended => "extended",
+    Formatted => "formatted",
+    Procedure => "procedure",
+    Task => "task",
+    Alert => "alert",
+    Notebook => "notebook",
+    Service => "service",
+    Job => "job",
+    Dbt => "dbt",
+    Project => "project",
+    Retry => "retry",
+    Config => "config",
+    Last => "last",
+    Ls => "ls",
+    Rm => "rm",
+    Nowait => "nowait",
+    Wait => "wait",
+    Extract => "extract",
+    Substring => "substring",
+    Trim => "trim",
+    Overlay => "overlay",
+    Position => "position",
+    Placing => "placing",
+    Both => "both",
+    Leading => "leading",
+    Trailing => "trailing",
+    Name => "name",
+    SemanticView => "semantic_view",
     /// `<table> AT (...)` — time travel.
     At => "at",
     /// `<table> BEFORE (...)` — time travel.
@@ -144,6 +178,20 @@ contextual_keywords! {
     Break => "break",
     /// `CONTINUE [<label>]` — skip to the next loop iteration.
     Continue => "continue",
+    /// Snowflake Scripting statements: `OPEN` / `CLOSE <cursor>`, `EXIT` / `LEAVE`, `ITERATE`,
+    /// `RAISE`, `AWAIT`, `CANCEL`.
+    Open => "open",
+    Close => "close",
+    Exit => "exit",
+    Leave => "leave",
+    Iterate => "iterate",
+    Raise => "raise",
+    Await => "await",
+    Cancel => "cancel",
+    /// `ASYNC (<statement>)` — a child job.
+    Async => "async",
+    /// `WHEN OTHER THEN` — every exception not named.
+    Other => "other",
     /// `CREATE SCHEMA ...`.
     Schema => "schema",
     /// `CREATE DATABASE ...`.
@@ -272,6 +320,8 @@ contextual_keywords! {
     Check => "check",
     /// A column `COLLATE '<spec>'`.
     Collate => "collate",
+    /// `LIKE <pattern> ESCAPE '<char>'`.
+    Escape => "escape",
     // ---- Databricks / Delta maintenance + cache statements (contextual at statement start, so the
     // words stay ordinary identifiers under Snowflake and elsewhere under Databricks) ----
     /// `VACUUM <table|path> ...` — Delta file cleanup statement.

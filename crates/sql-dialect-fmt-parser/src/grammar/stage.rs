@@ -12,7 +12,12 @@ const COMMANDS: &[ContextualKeyword] = &[
 ];
 
 pub(super) fn at_stage_file_stmt(p: &Parser) -> bool {
-    p.dialect().supports_stage_refs() && p.nth_any_contextual(0, COMMANDS)
+    // `ls` and `rm` are short enough to be names, so they need a location to follow.
+    p.dialect().supports_stage_refs()
+        && (p.nth_any_contextual(0, COMMANDS)
+            || ((p.nth_contextual(0, ContextualKeyword::Ls)
+                || p.nth_contextual(0, ContextualKeyword::Rm))
+                && (p.nth_at(1, AT) || p.nth_at(1, STRING))))
 }
 
 /// Snowflake client/stage file operations:

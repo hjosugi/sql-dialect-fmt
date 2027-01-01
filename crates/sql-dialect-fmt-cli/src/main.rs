@@ -1,6 +1,6 @@
 // `sql-dialect-fmt` — the command-line SQL dialect formatter.
 //
-// Reads SQL from files, directories (recursed for `*.sql`), or stdin (no paths or `-`), formats it,
+// Reads SQL from files, directories (recursed for `*.sql`, `*.snowsql` and `*.sfsql`), or stdin (no paths or `-`), formats it,
 // and either prints to stdout, rewrites the files (`--write`), checks formatting (`--check`), or
 // lints it (`--lint`). Formatting is encoding-aware: a UTF-8 BOM and UTF-16 inputs round-trip, and
 // bytes that are not valid text pass through untouched. The formatter never panics and never drops
@@ -16,7 +16,9 @@
 //   * `0` — success (formatted to stdout/written, `--check` found nothing to do, or `--lint`
 //     found no findings),
 //   * `1` — `--check`: at least one input would be reformatted; `--lint`: at least one finding,
-//   * `2` — a parse error, an I/O error, or a usage error.
+//   * `2` — `--check` or `--write`: a syntax error kept at least one file from being formatted
+//     (reported even when others would change); any mode: an I/O error or a usage error.
+//     Formatting to stdout passes such input through and exits `0`, so pipes keep their content.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -31,8 +33,8 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use sql_dialect_fmt_encoding::DecodedText;
 use sql_dialect_fmt_formatter::{
-    format_range, CommaStyle, FormatOptions, KeywordCase, LineEnding, LogicalOperatorNewline,
-    SelectItemLayout,
+    first_error_per_statement, format_range, CommaStyle, FormatOptions, KeywordCase, LineEnding,
+    LogicalOperatorNewline, SelectItemLayout,
 };
 use sql_dialect_fmt_lint::LintOptions;
 use sql_dialect_fmt_parser::{Dialect, ParseError};
@@ -404,12 +406,14 @@ fn run_stdin(args: &Args) -> Result<ExitCode, String> {
         matchers.iter().map(|m| m as _).collect();
     let formatted =
         format_decoded_with_diagnostics(&decoded, &options, &extras.params, &placeholders);
-    let parse_errors = collect_parse_error_messages(&formatted.parse_errors, stdin_path);
-    for error in &parse_errors {
-        eprintln!("{error}");
+    for message in problem_messages(&decoded, &formatted, stdin_path, options.dialect) {
+        eprintln!("{message}");
     }
 
     if args.check {
+        if !formatted.parse_errors.is_empty() {
+            return Ok(ExitCode::from(EXIT_ERROR));
+        }
         if formatted.bytes != source {
             if args.diff {
                 let label = stdin_display_name(args);
@@ -468,7 +472,7 @@ struct Summary {
     written: usize,
     /// Files that would change (`--check`), reported but not written.
     would_change: usize,
-    /// Files that produced parse errors (still processed losslessly).
+    /// Files left unformatted because of a syntax error (still processed losslessly).
     with_errors: usize,
 }
 
@@ -477,7 +481,9 @@ struct FileOutcome {
     diff_stdout: Option<String>,
     changed: bool,
     written: bool,
-    parse_errors: Vec<String>,
+    /// What was left as written, and why.
+    messages: Vec<String>,
+    has_parse_errors: bool,
 }
 
 fn run_paths(args: &Args) -> Result<ExitCode, String> {
@@ -492,10 +498,10 @@ fn run_paths(args: &Args) -> Result<ExitCode, String> {
     let mut stdout = io::stdout().lock();
 
     for (file, outcome) in files.iter().zip(outcomes) {
-        for error in &outcome.parse_errors {
-            eprintln!("{error}");
+        for message in &outcome.messages {
+            eprintln!("{message}");
         }
-        if !outcome.parse_errors.is_empty() {
+        if outcome.has_parse_errors {
             summary.with_errors += 1;
         }
         summary.total += 1;
@@ -509,7 +515,7 @@ fn run_paths(args: &Args) -> Result<ExitCode, String> {
                 }
                 eprintln!("{} is not formatted", file.display());
                 summary.would_change += 1;
-            } else {
+            } else if !outcome.has_parse_errors {
                 summary.unchanged += 1;
             }
         } else if args.write {
@@ -539,7 +545,7 @@ fn run_paths(args: &Args) -> Result<ExitCode, String> {
         if summary.would_change == 0 {
             eprintln!(
                 "sql-dialect-fmt: {} file(s) already formatted{}",
-                summary.total,
+                summary.unchanged,
                 errors_suffix(summary.with_errors),
             );
         } else {
@@ -552,6 +558,9 @@ fn run_paths(args: &Args) -> Result<ExitCode, String> {
         }
     }
 
+    if (args.check || args.write) && summary.with_errors > 0 {
+        return Ok(ExitCode::from(EXIT_ERROR));
+    }
     if args.check && summary.would_change > 0 {
         return Ok(ExitCode::from(EXIT_CHECK_FAILED));
     }
@@ -573,7 +582,7 @@ fn process_file(
         matchers.iter().map(|m| m as _).collect();
     let formatted =
         format_decoded_with_diagnostics(&decoded, &options, &extras.params, &placeholders);
-    let parse_errors = collect_parse_error_messages(&formatted.parse_errors, Some(file));
+    let messages = problem_messages(&decoded, &formatted, Some(file), options.dialect);
     let changed = formatted.bytes != source;
     let mut written = false;
 
@@ -602,7 +611,8 @@ fn process_file(
         diff_stdout,
         changed,
         written,
-        parse_errors,
+        messages,
+        has_parse_errors: !formatted.parse_errors.is_empty(),
     })
 }
 
@@ -610,13 +620,13 @@ fn errors_suffix(with_errors: usize) -> String {
     if with_errors == 0 {
         String::new()
     } else {
-        format!(" ({with_errors} with parse errors)")
+        format!("; {with_errors} left unformatted because of syntax errors")
     }
 }
 
 /// Expand the command-line paths into a flat, de-duplicated list of files to format.
 ///
-/// Directories are recursed for `*.sql` files (case-insensitive extension); explicitly named
+/// Directories are recursed for SQL files (see [`is_sql_file`]); explicitly named
 /// files are taken as-is regardless of extension. Order is deterministic: command-line order is
 /// preserved, and files discovered under a directory are sorted by path.
 fn collect_files(args: &Args) -> Result<Vec<PathBuf>, String> {
@@ -717,10 +727,16 @@ fn push_unique(
     }
 }
 
+/// `.sql`, and Snowflake's `.snowsql` and `.sfsql`, in any case: what the editor extension
+/// formats as Snowflake.
 fn is_sql_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+        .is_some_and(|ext| {
+            ["sql", "snowsql", "sfsql"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
 }
 
 fn is_stdin_path(path: &Path) -> bool {
@@ -734,17 +750,25 @@ fn stdin_display_name(args: &Args) -> String {
         .unwrap_or_else(|| "stdin".to_string())
 }
 
-fn collect_parse_error_messages(errors: &[ParseError], file: Option<&Path>) -> Vec<String> {
-    if errors.is_empty() {
-        return Vec::new();
-    }
-
+/// One line per syntax error and per part left as written, for stderr.
+fn problem_messages(
+    decoded: &DecodedText,
+    formatted: &FormattedBytes,
+    file: Option<&Path>,
+    dialect: Dialect,
+) -> Vec<String> {
     let where_ = match file {
         Some(path) => path.display().to_string(),
         None => "<stdin>".to_string(),
     };
-    errors
-        .iter()
+    let errors = first_error_per_statement(
+        decoded.as_str().unwrap_or_default(),
+        dialect,
+        &formatted.parse_errors,
+        |error| error.offset,
+    );
+    let mut messages: Vec<String> = errors
+        .into_iter()
         .map(|error| {
             let position = error.line_column.unwrap_or_else(|| LineColumn::new(1, 1));
             format!(
@@ -752,7 +776,24 @@ fn collect_parse_error_messages(errors: &[ParseError], file: Option<&Path>) -> V
                 position.line, position.column, error.message
             )
         })
-        .collect()
+        .collect();
+    if !messages.is_empty() {
+        messages.push(format!(
+            "sql-dialect-fmt: {where_} was not formatted. It was read as the `{}` dialect; if it is another, set --dialect or `dialect` in sql-dialect-fmt.toml. To format around a statement, put it between `-- fmt: off` and `-- fmt: on` lines.",
+            dialect.canonical_name()
+        ));
+    }
+    if let Some(text) = decoded.as_str() {
+        let index = LineIndex::new(text);
+        messages.extend(formatted.kept.iter().map(|kept| {
+            let position = index.line_column(kept.range.start);
+            format!(
+                "sql-dialect-fmt: {where_}:{}:{}: {}",
+                position.line, position.column, kept.reason
+            )
+        }));
+    }
+    messages
 }
 
 /// Format `bytes` while preserving its encoding (BOM/UTF-16) and passing through any non-text bytes.
@@ -770,6 +811,7 @@ fn format_decoded(decoded: &DecodedText, options: &FormatOptions) -> Vec<u8> {
 struct FormattedBytes {
     bytes: Vec<u8>,
     parse_errors: Vec<ParseError>,
+    kept: Vec<sql_dialect_fmt_formatter::Kept>,
 }
 
 fn format_decoded_with_diagnostics(
@@ -782,13 +824,10 @@ fn format_decoded_with_diagnostics(
         return FormattedBytes {
             bytes: decoded.encode(),
             parse_errors: Vec::new(),
+            kept: Vec::new(),
         };
     };
-    let result = sql_dialect_fmt_formatter::format_with_diagnostics_and_placeholders(
-        text,
-        options,
-        placeholders,
-    );
+    let (result, kept) = sql_dialect_fmt_formatter::format_reporting(text, options, placeholders);
     let parse_errors = result.parse_errors;
     let formatted = if params.is_empty() {
         result.formatted
@@ -804,6 +843,7 @@ fn format_decoded_with_diagnostics(
     FormattedBytes {
         bytes: decoded.map_text(|_| formatted).encode(),
         parse_errors,
+        kept,
     }
 }
 
@@ -1298,7 +1338,7 @@ USAGE:
     sql-dialect-fmt [OPTIONS] [PATHS...]
 
     PATHS may be files or directories. Directories are searched recursively for
-    *.sql files. With no PATHS or with PATHS set to -, reads SQL from stdin and
+    *.sql, *.snowsql and *.sfsql files. With no PATHS or with PATHS set to -, reads SQL from stdin and
     writes the formatted result to stdout.
 
     Configuration is read from the nearest sql-dialect-fmt.toml found by walking up from
@@ -1360,7 +1400,8 @@ OPTIONS:
 EXIT CODES:
     0   success
     1   --check: at least one input would be reformatted; --lint: at least one finding
-    2   parse error, I/O error, or bad usage
+    2   --check or --write: a syntax error kept a file from being formatted;
+        I/O error or bad usage
 "
     .to_string()
 }

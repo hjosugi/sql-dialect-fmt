@@ -6,7 +6,7 @@ use SyntaxKind::*;
 
 use crate::doc::{concat, hard_line, space, Doc};
 
-use super::{trimmed_text, Lowerer};
+use super::Lowerer;
 
 impl Lowerer {
     /// The shared shape of every multi-clause statement: walk children in order, emit the header
@@ -138,7 +138,7 @@ impl Lowerer {
     pub(super) fn lower_stage_ref(&mut self, node: &SyntaxNode) -> Doc {
         let sep = self.sep_before(AT);
         self.resume_after(STAGE_REF);
-        concat(vec![sep, trimmed_text(node)])
+        concat(vec![sep, self.verbatim_node(node)])
     }
 
     /// A COPY target/source location. A structured table target (`t (a, b)`) is lowered like any
@@ -149,7 +149,7 @@ impl Lowerer {
         if node.first_child().is_some_and(|c| c.kind() != STAGE_REF) {
             return self.lower_children(node);
         }
-        let doc = concat(vec![space(), trimmed_text(node)]);
+        let doc = concat(vec![space(), self.verbatim_node(node)]);
         self.resume_after(STAGE_REF);
         doc
     }

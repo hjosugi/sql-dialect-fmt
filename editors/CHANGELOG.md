@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.30.0
+
+**Update from 1.29.2 or earlier.** Formatting a statement with a mistyped word, `LIKE ... ESCAPE`,
+or `COLLATE` could insert a `;` in the middle of it, turning an `UPDATE` or `DELETE` into one that
+touches every row. To find statements already cut, run `sql-dialect-fmt --check` on the folder with
+this version: the leftover half is reported as a syntax error.
+
+- Never cuts a statement in two, and never moves a comment off its line or repeats it. No `;` is
+  added between statements, to SQL function bodies, or to dbt/Jinja templates.
+- Keeps the empty lines inside a statement, moves a multi-line comment as a whole, keeps a short
+  `GRANT` on one line, and accepts `-- fmt: off` inside a statement.
+- Puts one table on each line of a long comma-separated `FROM`, and cases the Scripting words
+  `OPEN`, `CLOSE`, `EXIT`, `RAISE`, `WHEN OTHER` and the like as keywords.
+- Reads more Snowflake syntax that used to leave the whole file unformatted, such as
+  `ORDER BY ALL`, `EXPLAIN`, `PIVOT ... ANY` and `FOR UPDATE`.
+- The nearest `sql-dialect-fmt.toml` decides the style, as on the command line, including
+  `exclude`, which the language server did not apply. The extension's formatting settings are
+  ignored under it, and
+  `sqlDialectFmt.useEditorIndentation` is now off by default.
+- What is left as written is underlined with the reason and listed in **Problems** until it is
+  fixed, once for each statement. A mistake in `sql-dialect-fmt.toml` is marked in that file.
+- Says so when a language mode picks a dialect the command line would not know of. **Format Selection**
+  reformats whole statements.
+- "Open Formatter Settings" opens the project file when it decides the style. The commands are
+  under **Snowflake SQL**, and the built-in `SQL` language mode can be formatted too.
+- Long routine headers and option lists break one per line, clauses written on their own lines stay
+  there, and comments stay put around `AND`,
+  blocks, brackets and leading commas.
+- `SELECT ... INTO` in Snowflake Scripting, `!set` and `&variable` in SnowSQL scripts, and
+  `JOIN ... USING` edge cases are handled; `RETURN :x` keeps its space; window functions wrap
+  inside `OVER (...)`.
+- Formatting no longer removes blank lines between statements or after a header comment.
+- A document's language mode picks the dialect again when `sqlDialectFmt.dialect` is unset.
+- `#` comments in MySQL-family files, backtick names and SnowSQL command lines are highlighted.
+- The settings are split into formatting and language server.
+- Language server: completion keeps the names in the file and the case you type, the outline lists
+  `WITH` names, and it starts without popups; a server that cannot start is reported once.
+
+Releases 1.23.0 to 1.29.2 are listed in the
+[project changelog](https://github.com/hjosugi/sql-dialect-fmt/blob/main/CHANGELOG.md).
+
 ## 1.22.1
 
 - Preserved non-space control characters inside quoted SQL tokens in the bundled Wasm formatter.

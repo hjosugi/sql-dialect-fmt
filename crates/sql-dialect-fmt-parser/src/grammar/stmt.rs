@@ -28,6 +28,12 @@ pub(super) fn statement_or_flow(p: &mut Parser) {
     }
 }
 
+/// Whether a statement may begin here although no `;` ended the one before it: only in dialects
+/// that tolerate it, and only on a statement keyword — never on a bare word or expression.
+pub(super) fn may_follow_without_semicolon(p: &Parser) -> bool {
+    p.dialect().tolerates_implicit_statement_boundaries() && at_sql_stmt_start(p)
+}
+
 pub(super) fn at_stmt_start(p: &Parser) -> bool {
     at_sql_stmt_start(p) || super::at_expr_start(p)
 }
@@ -61,6 +67,8 @@ pub(super) fn at_sql_stmt_start(p: &Parser) -> bool {
         || super::at_comment_stmt(p)
         || p.at(CALL_KW)
         || p.at(SET_KW)
+        || at_unset(p)
+        || at_explain(p)
         || p.at(EXECUTE_KW)
         || (p.dialect().supports_exec_statement() && p.nth_contextual(0, ContextualKeyword::Exec))
         || (p.dialect().supports_copy_into() && p.at(COPY_KW))
@@ -71,6 +79,12 @@ pub(super) fn at_sql_stmt_start(p: &Parser) -> bool {
 pub(super) fn statement(p: &mut Parser) {
     if p.at(TEMPLATE_TAG) {
         template_tag_stmt(p);
+    } else if at_anonymous_procedure(p) {
+        lenient_stmt(p, ANONYMOUS_PROCEDURE_STMT);
+    } else if at_unset(p) {
+        unset_stmt(p);
+    } else if at_explain(p) {
+        explain_stmt(p);
     } else if p.at(WITH_KW) {
         super::with_query(p);
     } else if p.dialect().supports_from_first() && p.at(FROM_KW) {
@@ -187,12 +201,12 @@ fn set_stmt(p: &mut Parser) {
         super::name_ref(p);
     }
     p.expect(EQ);
-    if p.at(L_PAREN) {
-        // A tuple / subquery right-hand side.
+    if super::query::at_subquery(p) {
+        super::query::subquery(p);
+    } else if p.at(L_PAREN) {
+        // A tuple right-hand side.
         p.bump(L_PAREN);
-        if p.at(SELECT_KW) || p.at(WITH_KW) {
-            super::query_expr(p);
-        } else if !p.at(R_PAREN) {
+        if !p.at(R_PAREN) {
             super::expr_list(p);
         }
         p.expect(R_PAREN);
@@ -202,11 +216,140 @@ fn set_stmt(p: &mut Parser) {
     m.complete(p, SET_STMT);
 }
 
+/// `UNSET <name>` or `UNSET (<name>, ...)` (session variables).
+fn at_unset(p: &Parser) -> bool {
+    p.nth_contextual(0, ContextualKeyword::Unset)
+        && (p.nth_at(1, L_PAREN) || p.nth_at(1, IDENT) || p.nth_at(1, QUOTED_IDENT))
+}
+
+fn unset_stmt(p: &mut Parser) {
+    let m = p.start();
+    p.bump_as(CONTEXTUAL_KEYWORD); // UNSET
+    if p.at(L_PAREN) {
+        super::column_list(p);
+    } else {
+        super::name_ref(p);
+    }
+    m.complete(p, SET_STMT);
+}
+
+const EXPLAIN_MODIFIERS: &[ContextualKeyword] = &[
+    ContextualKeyword::Analyze,
+    ContextualKeyword::Verbose,
+    ContextualKeyword::Extended,
+    ContextualKeyword::Formatted,
+];
+
+fn at_explain(p: &Parser) -> bool {
+    p.nth_contextual(0, ContextualKeyword::Explain)
+        && (p.nth_at(1, SELECT_KW)
+            || p.nth_at(1, WITH_KW)
+            || p.nth_at(1, INSERT_KW)
+            || p.nth_at(1, UPDATE_KW)
+            || p.nth_at(1, DELETE_KW)
+            || p.nth_at(1, MERGE_KW)
+            || p.nth_at(1, CREATE_KW)
+            || p.nth_at(1, USING_KW)
+            || p.nth_any_contextual(1, EXPLAIN_MODIFIERS))
+}
+
+/// `EXPLAIN [USING <format>] <statement>`.
+fn explain_stmt(p: &mut Parser) {
+    let m = p.start();
+    p.bump_as(CONTEXTUAL_KEYWORD); // EXPLAIN
+    while p.nth_any_contextual(0, EXPLAIN_MODIFIERS) {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+    }
+    if p.eat(USING_KW) && p.at_name() {
+        p.bump_as(CONTEXTUAL_KEYWORD); // TEXT / JSON / TABULAR
+    }
+    if p.at_eof() || p.at(SEMICOLON) {
+        p.error("expected a statement to explain");
+    } else {
+        statement(p);
+    }
+    m.complete(p, EXPLAIN_STMT);
+}
+
+/// `WITH <name> AS PROCEDURE ... CALL <name>(...)`.
+fn at_anonymous_procedure(p: &Parser) -> bool {
+    p.at(WITH_KW) && p.nth_at(2, AS_KW) && p.nth_contextual(3, ContextualKeyword::Procedure)
+}
+
+const EXECUTE_OBJECTS: &[ContextualKeyword] = &[
+    ContextualKeyword::Task,
+    ContextualKeyword::Alert,
+    ContextualKeyword::Notebook,
+    ContextualKeyword::Job,
+    ContextualKeyword::Service,
+    ContextualKeyword::Dbt,
+];
+
+/// `EXECUTE TASK t [USING CONFIG = '...'] [RETRY LAST]`, `EXECUTE ALERT a`, and the like.
+fn execute_object(p: &mut Parser) {
+    if p.nth_any_contextual(0, EXECUTE_OBJECTS) {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+        while p.nth_any_contextual(0, EXECUTE_OBJECTS)
+            || p.nth_contextual(0, ContextualKeyword::Project)
+        {
+            p.bump_as(CONTEXTUAL_KEYWORD);
+        }
+    }
+    if p.at_name() {
+        super::name_ref(p);
+        if p.at(L_PAREN) {
+            super::arg_list(p);
+        }
+    }
+    while !super::at_stmt_terminator(p) {
+        if p.nth_any_contextual(
+            0,
+            &[
+                ContextualKeyword::Config,
+                ContextualKeyword::Retry,
+                ContextualKeyword::Last,
+            ],
+        ) {
+            p.bump_as(CONTEXTUAL_KEYWORD);
+        } else {
+            p.bump_any();
+        }
+    }
+}
+
+/// `EXECUTE IMMEDIATE FROM <file> [USING (<name> => <value>)] [DRY_RUN = TRUE]`.
+fn execute_immediate_from(p: &mut Parser) {
+    p.bump(FROM_KW);
+    if p.at(AT) {
+        super::stage_ref(p);
+    } else {
+        super::expr(p);
+    }
+    if p.eat(USING_KW) && p.at(L_PAREN) {
+        super::arg_list(p);
+    }
+    while !super::at_stmt_terminator(p) {
+        p.bump_any();
+    }
+}
+
 /// `EXECUTE IMMEDIATE <string|$$…$$|:var> [USING (<binds>)]`.
 fn execute_stmt(p: &mut Parser) {
     let m = p.start();
     p.bump(EXECUTE_KW);
+    if !p.at(IMMEDIATE_KW)
+        && (p.nth_any_contextual(0, EXECUTE_OBJECTS) || p.dialect().supports_exec_statement())
+    {
+        execute_object(p);
+        m.complete(p, EXECUTE_STMT);
+        return;
+    }
     p.expect(IMMEDIATE_KW);
+    if p.at(FROM_KW) {
+        execute_immediate_from(p);
+        m.complete(p, EXECUTE_STMT);
+        return;
+    }
     super::expr(p);
     if p.eat(USING_KW) {
         if p.at(L_PAREN) {

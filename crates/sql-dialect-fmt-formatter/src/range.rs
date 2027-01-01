@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode};
 
-use crate::{format, FormatOptions};
+use crate::FormatOptions;
 
 /// A minimal edit produced by [`format_range`]: replace `range` (byte offsets into the original
 /// source) with `new_text`. Everything outside `range` is unchanged.
@@ -44,6 +44,15 @@ pub fn format_range(
         return None;
     }
 
+    // Blank space at the edges of a selection belongs to no statement: a selection of whole lines
+    // must not reach into the statement that starts on the next one.
+    let target = match source.get(target.clone()) {
+        Some(selected) if !selected.trim().is_empty() => {
+            let start = target.start + (selected.len() - selected.trim_start().len());
+            start..target.start + selected.trim_end().len()
+        }
+        _ => target,
+    };
     let statements = collect_statements(&parse.syntax());
     let mut selected = statements
         .iter()
@@ -53,19 +62,43 @@ pub fn format_range(
 
     let block_range = first.sig_start..last.full_end;
     let block = source.get(block_range.clone())?;
-    let formatted = format(block, options);
+    let formatted = crate::format_fragment(source, block_range.clone(), options)?;
     // The block ends at a semicolon (or statement end), never a newline, so `format` always appends
     // one that the untouched tail already provides — drop it so a same-line trailing comment in the
     // tail stays on the statement's line instead of being pushed down.
-    let new_text = strip_one_trailing_newline(&formatted);
+    let mut new_text = strip_one_trailing_newline(&formatted).to_string();
+    // The block formatted alone looks like the last thing in the file, and would get a `;`. Where
+    // more statements follow without one, add none, as whole-document formatting does.
+    if last.runs_into_next && new_text.ends_with(';') {
+        new_text.pop();
+    }
+    // A `--` comment now ending the block must not swallow what follows on the same line.
+    let tail = source[block_range.end..].trim_start_matches([' ', '\t']);
+    if !tail.is_empty()
+        && !tail.starts_with(['\r', '\n'])
+        && ends_in_line_comment(&new_text, options)
+    {
+        new_text.push_str(if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        });
+    }
 
     if new_text == block {
         return None;
     }
     Some(RangeEdit {
         range: block_range,
-        new_text: new_text.to_string(),
+        new_text,
     })
+}
+
+fn ends_in_line_comment(text: &str, options: &FormatOptions) -> bool {
+    sql_dialect_fmt_lexer::tokenize_for_dialect(text, options.dialect)
+        .tokens
+        .last()
+        .is_some_and(|token| token.kind == SyntaxKind::COMMENT)
 }
 
 /// A top-level statement's significant span: from its first non-trivia token through its terminating
@@ -73,6 +106,8 @@ pub fn format_range(
 struct StatementSpan {
     sig_start: usize,
     full_end: usize,
+    /// Another statement follows with no `;` between them.
+    runs_into_next: bool,
 }
 
 impl StatementSpan {
@@ -93,6 +128,7 @@ fn collect_statements(root: &SyntaxNode) -> Vec<StatementSpan> {
                 spans.push(StatementSpan {
                     sig_start,
                     full_end: node_end,
+                    runs_into_next: true,
                 });
             }
             let node_start = usize::from(node.text_range().start());
@@ -104,6 +140,7 @@ fn collect_statements(root: &SyntaxNode) -> Vec<StatementSpan> {
                     spans.push(StatementSpan {
                         sig_start,
                         full_end: usize::from(token.text_range().end()),
+                        runs_into_next: false,
                     });
                 }
             }
@@ -113,6 +150,7 @@ fn collect_statements(root: &SyntaxNode) -> Vec<StatementSpan> {
         spans.push(StatementSpan {
             sig_start,
             full_end: node_end,
+            runs_into_next: false,
         });
     }
     spans
@@ -136,6 +174,7 @@ fn strip_one_trailing_newline(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format;
 
     fn apply(source: &str, edit: &RangeEdit) -> String {
         let mut out = String::new();

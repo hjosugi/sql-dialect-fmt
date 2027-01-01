@@ -65,7 +65,8 @@ fn stdin_to_stdout_formats() {
 fn stdin_formats_realistic_javascript_routine_instead_of_silently_passing_it_through() {
     let tmp = TempDir::new().unwrap();
     let input = javascript_routine_trailing_whitespace_input();
-    let (code, out, err) = run(tmp.path(), &[], Some(&input));
+    // The shared fixture is indented by four.
+    let (code, out, err) = run(tmp.path(), &["--indent-width", "4"], Some(&input));
 
     assert_eq!(code, 0, "stderr: {err}");
     assert_ne!(out, input, "CLI silently returned the unformatted input");
@@ -578,6 +579,38 @@ fn parse_error_in_file_names_the_file() {
     let (_code, _out, err) = run(tmp.path(), &[f.to_str().unwrap()], None);
     assert!(err.contains("broken.sql"), "should name the file: {err}");
     assert!(err.contains("parse error"), "stderr: {err}");
+}
+
+#[test]
+fn a_file_that_cannot_be_formatted_fails_check_and_write() {
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "broken.sql", "select from where 1");
+    write(tmp.path(), "fine.sql", "SELECT\n  1;\n");
+    for mode in ["--check", "--write"] {
+        let (code, _out, err) = run(tmp.path(), &[mode, "."], None);
+        assert_eq!(code, 2, "{mode}: {err}");
+        assert!(err.contains("parse error"), "{mode}: {err}");
+    }
+    // Even when another file would be reformatted.
+    write(tmp.path(), "messy.sql", "select 2");
+    let (code, _out, err) = run(tmp.path(), &["--check", "."], None);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("messy.sql is not formatted"), "{err}");
+    let (code, _out, err) = run(tmp.path(), &["--check"], Some("select from where 1"));
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn directories_include_snowflake_extensions() {
+    let tmp = TempDir::new().unwrap();
+    for name in ["a.snowsql", "b.SFSQL", "c.txt"] {
+        write(tmp.path(), name, "select 1");
+    }
+    let (code, _out, err) = run(tmp.path(), &["--check", "."], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("a.snowsql is not formatted"), "{err}");
+    assert!(err.contains("b.SFSQL is not formatted"), "{err}");
+    assert!(!err.contains("c.txt"), "{err}");
 }
 
 #[test]

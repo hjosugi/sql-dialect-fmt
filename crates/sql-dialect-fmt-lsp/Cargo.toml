@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 authors.workspace = true
 keywords.workspace = true
@@ -24,6 +23,7 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+globset = "0.4"
 lsp-server = "0.10"
 lsp-types = "0.97"
 serde = "1"

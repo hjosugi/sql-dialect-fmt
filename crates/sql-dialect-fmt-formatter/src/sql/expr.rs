@@ -1,12 +1,12 @@
 //! Expression and delimited-list lowering: parenthesized comma lists, collection literals,
 //! `CASE`/`IN`/logical chains, and the shared bracketed-list builders.
 
-use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode};
+use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
 use crate::doc::{
-    concat, empty, group, group_expanded, group_with_width, hard_line, if_group_breaks, indent,
-    join, line, soft_line, space, text, Doc,
+    break_parent, concat, empty, empty_line_at_next_break, group, group_expanded, group_with_width,
+    hard_line, if_group_breaks, indent, join, line, soft_line, space, text, Doc,
 };
 use crate::{CommaStyle, LogicalOperatorNewline};
 
@@ -28,64 +28,87 @@ impl Lowerer {
                 segments.push(self.lower_node(node));
             }
         }
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
-        concat(vec![open_sep, paren_grouped_segments(segments)])
+        concat(vec![open_sep, paren_grouped_segments(segments, tail)])
     }
 
     pub(super) fn lower_logical_expr(&mut self, node: &SyntaxNode) -> Doc {
         let Some(op) = logical_chain_operator(node) else {
             return self.lower_children(node);
         };
-        let mut operands = Vec::new();
-        self.collect_logical_operands(node, op, &mut operands);
-        if operands.len() < 2 {
+        if !is_logical_chain(node, op) {
             return self.lower_children(node);
         }
+        // The outermost chain of an indented condition needs no second indent.
+        let indented = std::mem::take(&mut self.condition_indented);
+        let mut operands = Vec::new();
+        self.collect_logical_operands(node, op, &mut operands, &mut None);
 
         let mut operands = operands.into_iter();
-        let mut parts = vec![operands.next().expect("len checked")];
-        let op_doc = self.synth_kw(match op {
-            AND_KW => "AND",
-            OR_KW => "OR",
-            _ => unreachable!("logical_chain_operator only returns AND/OR"),
-        });
+        let (_, _, first) = operands.next().expect("a chain has two operands");
+        let mut parts = vec![first];
         let mut tail = Vec::new();
-        match self.ctx.logical_operator_newline {
-            LogicalOperatorNewline::Before => {
-                for operand in operands {
-                    tail.push(line());
-                    tail.push(op_doc.clone());
-                    tail.push(space());
-                    tail.push(operand);
-                }
+        for (operator, gap, operand) in operands {
+            let operator = operator.unwrap_or_else(empty);
+            if gap {
+                tail.push(break_parent());
             }
-            LogicalOperatorNewline::After => {
-                for operand in operands {
-                    tail.push(space());
-                    tail.push(op_doc.clone());
-                    tail.push(line());
-                    tail.push(operand);
+            match self.ctx.logical_operator_newline {
+                LogicalOperatorNewline::Before => {
+                    tail.extend([line(), operator, space(), operand]);
+                }
+                LogicalOperatorNewline::After => {
+                    tail.extend([space(), operator, line(), operand]);
                 }
             }
         }
-        parts.push(indent(concat(tail)));
+        parts.push(if indented {
+            concat(tail)
+        } else {
+            indent(concat(tail))
+        });
         group(concat(parts))
     }
 
-    fn collect_logical_operands(&mut self, node: &SyntaxNode, op: SyntaxKind, out: &mut Vec<Doc>) {
-        if node.kind() == BIN_EXPR && logical_chain_operator(node) == Some(op) {
+    /// The operands of an `AND`/`OR` chain in order, each with the operator written before it.
+    /// The operators are the source's own tokens, so a comment beside one has a place to go.
+    fn collect_logical_operands(
+        &mut self,
+        node: &SyntaxNode,
+        op: SyntaxKind,
+        out: &mut Vec<(Option<Doc>, bool, Doc)>,
+        operator: &mut Option<(Doc, bool)>,
+    ) {
+        if is_logical_chain(node, op) {
             let children: Vec<_> = node.children().collect();
-            if children.len() == 2 {
-                self.collect_logical_operands(&children[0], op, out);
-                self.reset();
-                self.collect_logical_operands(&children[1], op, out);
-                return;
-            }
+            self.collect_logical_operands(&children[0], op, out, operator);
+            self.reset();
+            let leads = self.ctx.logical_operator_newline == LogicalOperatorNewline::Before;
+            *operator = node
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| token.kind() == op)
+                .map(|token| {
+                    let gap = leads && super::blank_line_before(&token);
+                    (self.token(&token), gap)
+                });
+            self.reset();
+            self.collect_logical_operands(&children[1], op, out, operator);
+            return;
         }
         if !out.is_empty() {
             self.reset();
         }
-        out.push(self.lower_node(node));
+        // A line starts with the operand where the operator ends the one before.
+        let gap_before = self.ctx.logical_operator_newline == LogicalOperatorNewline::After
+            && has_empty_line_before_item(node);
+        let operand = self.lower_node(node);
+        let (operator, gap) = match operator.take() {
+            Some((operator, gap)) => (Some(operator), gap || gap_before),
+            None => (None, false),
+        };
+        out.push((operator, gap, operand));
     }
 
     /// A type name. Ordinary types render exactly like [`Self::lower_children`]; Oracle anchored
@@ -130,10 +153,11 @@ impl Lowerer {
                 inner.push(self.lower_node(&inner_node));
             }
         }
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
         let content = concat(vec![
             text("("),
-            indent(concat(vec![soft_line(), concat(inner)])),
+            indent(concat(vec![soft_line(), concat(inner), concat(tail)])),
             soft_line(),
             text(")"),
         ]);
@@ -164,6 +188,7 @@ impl Lowerer {
             empty()
         };
         let items = self.lower_items(node.children());
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
         concat(vec![
             open_sep,
@@ -173,6 +198,7 @@ impl Lowerer {
                 trailing,
                 self.ctx.expression_width,
                 self.ctx.comma_style,
+                tail,
             ),
         ])
     }
@@ -188,17 +214,18 @@ impl Lowerer {
         let open_sep = self.sep_before(open);
         let trailing = delimited_list_has_trailing_comma(node, close);
         let items = self.lower_items(node.children());
+        let tail = self.lines_above_closer(node, close);
         self.resume_after(close);
         concat(vec![
             open_sep,
             delimited(
-                open_text,
-                close_text,
+                (open_text, close_text),
                 empty(),
                 items,
                 trailing,
                 self.ctx.expression_width,
                 self.ctx.comma_style,
+                tail,
             ),
         ])
     }
@@ -331,6 +358,7 @@ impl Lowerer {
                     if inner.kind() == EXPR_LIST {
                         let trailing = has_trailing_comma(inner);
                         let items = self.lower_items(inner.children());
+                        let tail = self.lines_above_closer(node, R_PAREN);
                         self.resume_after(R_PAREN);
                         parts.push(concat(vec![
                             open_sep,
@@ -340,14 +368,17 @@ impl Lowerer {
                                 trailing,
                                 self.ctx.expression_width,
                                 self.ctx.comma_style,
+                                tail,
                             ),
                         ]));
-                    } else {
-                        // A subquery or query expression: keep the parentheses, render inline.
+                    } else if self.reads_on_one_line(inner) {
                         self.reset();
                         let body = self.lower_node(inner);
                         self.resume_after(R_PAREN);
                         parts.push(concat(vec![open_sep, text("("), body, text(")")]));
+                    } else {
+                        // `open_sep` was taken above; the block computes the same one.
+                        parts.push(self.lower_query_block(Some(inner.clone())));
                     }
                     i += 2; // `(` and the inner node
                     if elems.get(i).map(|e| e.kind()) == Some(R_PAREN) {
@@ -368,26 +399,100 @@ impl Lowerer {
 
     /// Lower each child node as a list item from a fresh spacing state (the surrounding brackets and
     /// the join own all inter-item spacing).
-    pub(super) fn lower_items(&mut self, nodes: impl Iterator<Item = SyntaxNode>) -> Vec<Doc> {
-        nodes
-            .map(|item| {
-                self.reset();
-                self.lower_node(&item)
-            })
-            .collect()
+    pub(super) fn lower_items(&mut self, nodes: impl Iterator<Item = SyntaxNode>) -> Vec<ListItem> {
+        nodes.map(|node| self.lower_item(&node)).collect()
+    }
+
+    pub(super) fn lower_item(&mut self, node: &SyntaxNode) -> ListItem {
+        self.reset();
+        // The list's own separator or bracket stands between an earlier comment and this item.
+        self.after_block_comment = false;
+        // Read before the comments above the item are taken from it.
+        let gap = has_empty_line_before_item(node);
+        let above = self.take_comments_above(node);
+        ListItem {
+            above,
+            gap,
+            doc: self.lower_node(node),
+        }
+    }
+
+    /// In leading-comma style, the comments on their own lines above an item go above its comma
+    /// too, not between the two.
+    pub(super) fn take_comments_above(&mut self, node: &SyntaxNode) -> Option<Doc> {
+        if self.ctx.comma_style != CommaStyle::Leading {
+            return None;
+        }
+        let first = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())?;
+        // One written after the comma in front is above the item too: that comma is moved.
+        let after_comma = std::iter::successors(first.prev_token(), SyntaxToken::prev_token)
+            .find(|token| !token.kind().is_trivia())
+            .is_some_and(|token| token.kind() == COMMA);
+        let comments = self.comments.take_leading(&first);
+        if comments
+            .iter()
+            .any(|comment| !comment.ends_line || (comment.same_line && !after_comma))
+        {
+            self.comments.put_leading(&first, comments);
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut blank = false;
+        for comment in comments {
+            if !lines.is_empty() {
+                lines.push(hard_line());
+                if blank {
+                    lines.push(hard_line());
+                }
+            }
+            blank = comment.blank_after;
+            lines.push(comment.doc());
+        }
+        if blank {
+            lines.push(hard_line());
+        }
+        (!lines.is_empty()).then(|| concat(lines))
     }
 }
 
-fn paren_grouped_segments(segments: Vec<Doc>) -> Doc {
-    if segments.is_empty() {
+/// Whether an empty line stands between `node` and the item before it.
+fn has_empty_line_before_item(node: &SyntaxNode) -> bool {
+    let Some(first) = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| !token.kind().is_trivia())
+    else {
+        return false;
+    };
+    let comma = std::iter::successors(first.prev_token(), SyntaxToken::prev_token)
+        .find(|token| !token.kind().is_trivia())
+        .filter(|token| token.kind() == COMMA);
+    super::blank_line_before(&first) || comma.is_some_and(|comma| super::blank_line_before(&comma))
+}
+
+fn paren_grouped_segments(segments: Vec<Doc>, tail: Vec<Doc>) -> Doc {
+    if segments.is_empty() && tail.is_empty() {
         return text("()");
     }
     group(concat(vec![
         text("("),
-        indent(concat(vec![soft_line(), join(line(), segments)])),
+        indent(concat(vec![
+            soft_line(),
+            join(line(), segments),
+            concat(tail),
+        ])),
         soft_line(),
         text(")"),
     ]))
+}
+
+fn is_logical_chain(node: &SyntaxNode, op: SyntaxKind) -> bool {
+    node.kind() == BIN_EXPR
+        && logical_chain_operator(node) == Some(op)
+        && node.children().count() == 2
 }
 
 fn logical_chain_operator(node: &SyntaxNode) -> Option<SyntaxKind> {
@@ -404,44 +509,54 @@ fn logical_chain_operator(node: &SyntaxNode) -> Option<SyntaxKind> {
 /// flat iff its own width is at most `width` (`expression_width`).
 pub(super) fn bracketed(
     prefix: Doc,
-    items: Vec<Doc>,
+    items: Vec<ListItem>,
     trailing: bool,
     width: Option<usize>,
     comma_style: CommaStyle,
+    tail: Vec<Doc>,
 ) -> Doc {
-    delimited("(", ")", prefix, items, trailing, width, comma_style)
+    delimited(
+        ("(", ")"),
+        prefix,
+        items,
+        trailing,
+        width,
+        comma_style,
+        tail,
+    )
 }
 
 fn delimited(
-    open: &'static str,
-    close: &'static str,
+    (open, close): (&'static str, &'static str),
     prefix: Doc,
-    items: Vec<Doc>,
+    items: Vec<ListItem>,
     trailing: bool,
     width: Option<usize>,
     comma_style: CommaStyle,
+    tail: Vec<Doc>,
 ) -> Doc {
     if items.is_empty() {
-        return concat(vec![text(open), prefix, text(close)]);
+        let mut parts = vec![text(open), prefix];
+        if !tail.is_empty() {
+            parts.extend([indent(concat(tail)), hard_line()]);
+        }
+        parts.push(text(close));
+        return concat(parts);
     }
-    let align_leading_items = comma_style == CommaStyle::Leading && items.len() > 1;
-    let joined = join(item_sep(comma_style), items);
-    let leading_alignment = if align_leading_items {
-        if_group_breaks(text("  "), empty())
-    } else {
-        empty()
-    };
+    let align = comma_style == CommaStyle::Leading;
+    let joined = join_items(items, align, item_sep(comma_style));
     let body = if trailing {
-        concat(vec![soft_line(), leading_alignment, joined, text(",")])
+        concat(vec![soft_line(), joined, text(",")])
     } else {
-        concat(vec![soft_line(), leading_alignment, joined])
+        concat(vec![soft_line(), joined])
     };
 
     // `prefix` (e.g. an aggregate `DISTINCT`) hugs the open paren, before the (soft) first break.
     let content = concat(vec![
         text(open),
         prefix,
-        indent(body),
+        // `tail`: comments on their own lines above the closing bracket.
+        indent(concat(vec![body, concat(tail)])),
         soft_line(),
         text(close),
     ]);
@@ -471,6 +586,59 @@ pub(super) fn item_sep(comma_style: CommaStyle) -> Doc {
             concat(vec![text(","), space()]),
         ),
     }
+}
+
+/// A list item, with the comments to write above it and its comma.
+pub(super) struct ListItem {
+    pub(super) above: Option<Doc>,
+    /// The source had an empty line between this item and the one before.
+    pub(super) gap: bool,
+    pub(super) doc: Doc,
+}
+
+impl ListItem {
+    /// The item behind `separator`, its comments above both.
+    pub(super) fn after(self, separator: Option<Doc>) -> Vec<Doc> {
+        let mut parts = Vec::new();
+        if self.gap && separator.is_some() {
+            parts.extend([break_parent(), empty_line_at_next_break()]);
+        }
+        match (self.above, separator) {
+            (Some(above), Some(_)) => {
+                parts.extend([hard_line(), above, hard_line(), text(", "), self.doc]);
+            }
+            (Some(above), None) => parts.extend([above, hard_line(), self.doc]),
+            (None, separator) => parts.extend(separator.into_iter().chain([self.doc])),
+        }
+        parts
+    }
+}
+
+/// The items with `separator` between them. With `align`, for leading commas, the first item is
+/// indented by the width of `, ` once the list breaks, so that the items line up.
+pub(super) fn join_items(items: Vec<ListItem>, align: bool, separator: Doc) -> Doc {
+    let align = align && items.len() > 1;
+    let mut parts = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        // Items set apart by an empty line stay so, which takes one line each.
+        if item.gap && index > 0 {
+            parts.extend([break_parent(), empty_line_at_next_break()]);
+        }
+        match item.above {
+            Some(above) if index > 0 => {
+                parts.extend([hard_line(), above, hard_line(), text(", ")]);
+            }
+            Some(above) => parts.extend([above, hard_line()]),
+            None if index > 0 => parts.push(separator.clone()),
+            None => {}
+        }
+        if index == 0 && align {
+            parts.push(if_group_breaks(text("  "), empty()));
+        }
+        // An aligned item starts further right than the list: so do the lines inside it.
+        parts.push(if align { indent(item.doc) } else { item.doc });
+    }
+    concat(parts)
 }
 
 /// Separator for lists that are always one-item-per-line.

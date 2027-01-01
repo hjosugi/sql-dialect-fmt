@@ -4,15 +4,17 @@
 use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
-use crate::doc::{concat, empty, group, hard_line, indent, join, line, space, text, Doc};
+use crate::doc::{
+    concat, empty, flat_width, group, hard_line, indent, join, line, soft_line, space, text, Doc,
+};
 
-use super::expr::{bracketed, hard_item_sep, item_sep, paren_list_has_trailing_comma};
+use super::expr::{bracketed, hard_item_sep, item_sep, join_items, paren_list_has_trailing_comma};
 use super::options::{is_option_flag, is_option_key};
 use super::routine_body::{
     format_embedded_body_token, is_create_routine, is_routine_header_word, routine_body_language,
     RoutineBodyLanguage,
 };
-use super::{rendered_source, Lowerer, PreparedRoutineBodies};
+use super::{rendered_source, Lowerer};
 
 impl Lowerer {
     /// `CREATE [OR REPLACE] ... TABLE/VIEW ...`: the header inline (a column-def list expanded in
@@ -22,7 +24,7 @@ impl Lowerer {
     /// their own indented line; a `TASK`/`DYNAMIC TABLE` body after `AS` is laid out structurally.
     pub(super) fn lower_create(&mut self, node: &SyntaxNode) -> Doc {
         if is_create_routine(node) {
-            return self.lower_create_routine(node, None);
+            return self.lower_create_routine(node);
         }
         // Properties / clauses that stack one-per-line, indented under the CREATE header.
         let has_props = node.children().any(|c| {
@@ -49,21 +51,15 @@ impl Lowerer {
     /// `CREATE PROCEDURE/FUNCTION ... AS <body>`: keep the signature inline, format supported
     /// dollar-quoted bodies through their language formatter, and lower unquoted Snowflake
     /// Scripting blocks structurally. Unknown languages stay verbatim.
-    pub(super) fn lower_create_routine_prepared(
-        &mut self,
-        node: &SyntaxNode,
-        prepared: &mut PreparedRoutineBodies,
-    ) -> Doc {
-        self.lower_create_routine(node, Some(prepared))
-    }
-
-    fn lower_create_routine(
-        &mut self,
-        node: &SyntaxNode,
-        mut prepared: Option<&mut PreparedRoutineBodies>,
-    ) -> Doc {
+    fn lower_create_routine(&mut self, node: &SyntaxNode) -> Doc {
         let body_language = routine_body_language(node).unwrap_or(RoutineBodyLanguage::Sql);
         let mut parts = Vec::new();
+        // Where the clauses after the signature start in `parts`, and where their body starts.
+        let mut clauses = None;
+        let mut breaks = Vec::new();
+        // The author gave a clause a line of its own: then each keeps one, as Snowflake writes them.
+        let mut stacked = false;
+        let mut body_start = None;
         let mut prev_sig = None;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
@@ -71,12 +67,8 @@ impl Lowerer {
                     continue;
                 }
                 if matches!(token.kind(), DOLLAR_STRING | STRING) && prev_sig == Some(AS_KW) {
-                    let formatted = prepared
-                        .as_mut()
-                        .and_then(|prepared| prepared.take(token))
-                        .or_else(|| {
-                            format_embedded_body_token(token.text(), body_language, self.ctx)
-                        });
+                    body_start.get_or_insert(parts.len());
+                    let formatted = format_embedded_body_token(token, body_language, self.ctx);
                     if let Some(formatted) = formatted {
                         parts.push(self.token_rendered(token, rendered_source(formatted)));
                         prev_sig = Some(token.kind());
@@ -86,15 +78,54 @@ impl Lowerer {
                 if token.kind() == L_PAREN && prev_sig == Some(TABLE_KW) {
                     parts.push(space());
                 }
+                // `EXECUTE AS` is one clause.
+                let after_execute = token.text().eq_ignore_ascii_case("as")
+                    && previous_word(token)
+                        .is_some_and(|word| word.eq_ignore_ascii_case("execute"));
+                if clauses.is_some()
+                    && body_start.is_none()
+                    && !after_execute
+                    && starts_routine_clause(token)
+                {
+                    stacked |= starts_line(token);
+                    breaks.push(parts.len());
+                    parts.push(space());
+                    self.reset();
+                }
                 parts.push(self.token_cased(token, is_routine_header_word(token)));
                 prev_sig = Some(token.kind());
             } else if let Some(node) = child.as_node() {
                 if node.kind() == BLOCK_STMT {
+                    body_start.get_or_insert(parts.len());
                     parts.push(hard_line());
+                    self.reset();
+                }
+                if matches!(
+                    node.kind(),
+                    ROUTINE_RETURNS_CLAUSE | ROUTINE_LANGUAGE_CLAUSE
+                ) && body_start.is_none()
+                {
+                    clauses.get_or_insert(parts.len());
+                    stacked |= node
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .find(|token| !token.kind().is_trivia())
+                        .is_some_and(|token| starts_line(&token));
+                    breaks.push(parts.len());
+                    parts.push(space());
                     self.reset();
                 }
                 parts.push(self.lower_node(node));
                 prev_sig = None;
+            }
+        }
+        // Clauses too long to share one line get one each too.
+        if let Some(start) = clauses {
+            let end = body_start.unwrap_or(parts.len()).max(start);
+            if stacked || flat_width(&concat(parts[start..end].to_vec())) >= self.ctx.line_width {
+                for index in breaks {
+                    parts[index] = hard_line();
+                }
             }
         }
         concat(parts)
@@ -162,7 +193,7 @@ impl Lowerer {
         if token.kind() != DOLLAR_STRING {
             return None;
         }
-        format_embedded_body_token(token.text(), RoutineBodyLanguage::Sql, self.ctx)
+        format_embedded_body_token(&token, RoutineBodyLanguage::Sql, self.ctx)
             .map(|formatted| self.token_rendered(&token, rendered_source(formatted)))
     }
 
@@ -171,10 +202,15 @@ impl Lowerer {
     fn lower_create_object(&mut self, node: &SyntaxNode) -> Doc {
         let mut head = Vec::new();
         let mut clauses = Vec::new();
+        let mut body_as = None;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
-                if token.kind().is_trivia() || token.kind() == AS_KW {
-                    continue; // `AS` is re-synthesized on the body's own line below
+                if token.kind().is_trivia() {
+                    continue;
+                }
+                if matches!(token.kind(), AS_KW | THEN_KW) {
+                    body_as = Some(token.clone()); // written on the body's own line below
+                    continue;
                 }
                 head.push(self.token(token));
             } else if let Some(node) = child.into_node() {
@@ -190,9 +226,14 @@ impl Lowerer {
                     // The `AS <body>` query/statement: `AS` flush on its own line, body below.
                     _ => {
                         self.reset();
+                        let keyword = match body_as.take() {
+                            Some(token) => self.token(&token),
+                            None => self.synth_kw("AS"),
+                        };
+                        self.reset();
                         clauses.push(concat(vec![
                             hard_line(),
-                            self.synth_kw("AS"),
+                            keyword,
                             hard_line(),
                             self.lower_query(&node),
                         ]));
@@ -234,14 +275,17 @@ impl Lowerer {
                 if child.kind() == ALTER_ACTION {
                     actions_seen += 1;
                     if multi {
-                        clauses.push(if actions_seen > 1 {
-                            hard_item_sep(self.ctx.comma_style)
+                        let action = self.lower_item(&child);
+                        if actions_seen > 1 {
+                            let separator = hard_item_sep(self.ctx.comma_style);
+                            clauses.extend(action.after(Some(separator)));
                         } else {
-                            hard_line()
-                        });
-                        self.reset();
+                            clauses.push(hard_line());
+                            clauses.extend(action.after(None));
+                        }
+                    } else {
+                        clauses.push(self.lower_node(&child));
                     }
-                    clauses.push(self.lower_node(&child));
                 } else if actions_seen == 0 {
                     head.push(self.lower_node(&child)); // the object name
                 } else {
@@ -285,20 +329,20 @@ impl Lowerer {
                 }
             } else if let Some(child) = child.into_node() {
                 if child.kind() == OBJECT_PROPERTY {
-                    if seen_prop {
-                        // Preserve the author's separator: Snowflake allows both the
-                        // comma-separated (`ALTER SESSION SET a = 1, b = 2`) and the
-                        // space-separated (`ALTER TASK t SET a = 1 b = 2`) property lists.
-                        items.push(if pending_comma {
-                            item_sep(self.ctx.comma_style)
-                        } else {
-                            line()
-                        });
-                    }
+                    let property = self.lower_item(&child);
+                    // Preserve the author's separator: Snowflake allows both the
+                    // comma-separated (`ALTER SESSION SET a = 1, b = 2`) and the
+                    // space-separated (`ALTER TASK t SET a = 1 b = 2`) property lists.
+                    let separator = if !seen_prop {
+                        None
+                    } else if pending_comma {
+                        Some(item_sep(self.ctx.comma_style))
+                    } else {
+                        Some(line())
+                    };
+                    items.extend(property.after(separator));
                     seen_prop = true;
                     pending_comma = false;
-                    self.reset();
-                    items.push(self.lower_node(&child));
                 } else if seen_prop {
                     tail.push(self.lower_node(&child));
                 } else {
@@ -339,28 +383,23 @@ impl Lowerer {
                     GRANT_TARGET | GRANTEE => {
                         seen_clause = true;
                         self.reset();
-                        clauses.push(concat(vec![hard_line(), self.lower_node(&node)]));
+                        clauses.push(concat(vec![line(), self.lower_node(&node)]));
                     }
                     _ => head.push(self.lower_node(&node)),
                 }
             }
         }
-        concat(vec![concat(head), indent(concat(clauses))])
+        // One line while it fits: most grants are short, and they come in long runs.
+        group(concat(vec![concat(head), indent(concat(clauses))]))
     }
 
     /// `( col type ..., col type ... )` — one column definition per line when it does not fit.
     pub(super) fn lower_column_def_list(&mut self, node: &SyntaxNode) -> Doc {
         let trailing = paren_list_has_trailing_comma(node);
-        let defs: Vec<Doc> = node
-            .children()
-            .filter(|n| n.kind() == COLUMN_DEF)
-            .map(|def| {
-                self.reset();
-                self.lower_node(&def)
-            })
-            .collect();
+        let defs = self.lower_items(node.children().filter(|n| n.kind() == COLUMN_DEF));
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
-        bracketed(empty(), defs, trailing, None, self.ctx.comma_style)
+        bracketed(empty(), defs, trailing, None, self.ctx.comma_style, tail)
     }
 
     /// Lower a COPY `COPY_OPTION` or object-DDL `OBJECT_PROPERTY` node, up-casing the recognized
@@ -396,6 +435,10 @@ impl Lowerer {
 
         let mut parts = Vec::new();
         let mut sig_idx: usize = 0;
+        // Where the entries of a `KEY = ( K = v K = v )` value start and its `)` is, in `parts`.
+        let mut entries = Vec::new();
+        let mut end = None;
+        let mut depth = 0usize;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
                 if token.kind().is_trivia() {
@@ -403,6 +446,21 @@ impl Lowerer {
                 }
                 let prev = sig_idx.checked_sub(1).map(|i| sig[i]);
                 let next = sig.get(sig_idx + 1).copied();
+                if token.kind() == R_PAREN {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end.get_or_insert(parts.len());
+                    }
+                } else if depth == 1
+                    && end.is_none()
+                    && (prev == Some(L_PAREN) || prev == Some(COMMA) || next == Some(EQ))
+                {
+                    entries.push(parts.len());
+                    self.reset();
+                }
+                if token.kind() == L_PAREN {
+                    depth += 1;
+                }
                 let force = self.is_option_key_position(token, prev, next);
                 parts.push(self.token_cased(token, force));
                 sig_idx += 1;
@@ -410,7 +468,23 @@ impl Lowerer {
                 parts.push(self.lower_node(node));
             }
         }
-        concat(parts)
+        // One entry per line, once they do not fit on one.
+        match end {
+            Some(end) if entries.len() > 1 => {
+                let tail = parts.split_off(end);
+                let mut body = Vec::new();
+                for start in entries.into_iter().rev() {
+                    let entry = parts.split_off(start);
+                    body.push(concat(entry));
+                }
+                body.reverse();
+                parts.push(indent(concat(vec![soft_line(), join(line(), body)])));
+                parts.push(soft_line());
+                parts.extend(tail);
+                group(concat(parts))
+            }
+            _ => concat(parts),
+        }
     }
 
     /// Whether `token` is a recognized option key sitting in key position (see the policy on
@@ -461,7 +535,7 @@ impl Lowerer {
             } else if let Some(node) = child.as_node() {
                 if node.kind() == SEMANTIC_VIEW_ITEM {
                     self.reset();
-                    items.push(self.lower_node(node));
+                    items.push(self.lower_item(node));
                 } else {
                     head.push(self.lower_node(node));
                 }
@@ -472,15 +546,17 @@ impl Lowerer {
             return concat(head);
         }
 
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
-        let body = if items.is_empty() {
+        let body = if items.is_empty() && tail.is_empty() {
             text("()")
         } else {
             concat(vec![
                 text("("),
                 indent(concat(vec![
                     hard_line(),
-                    join(hard_item_sep(self.ctx.comma_style), items),
+                    join_items(items, false, hard_item_sep(self.ctx.comma_style)),
+                    concat(tail),
                 ])),
                 hard_line(),
                 text(")"),
@@ -505,4 +581,43 @@ fn comma_separates_properties(token: &SyntaxToken) -> bool {
         };
     }
     false
+}
+
+/// Whether `token` opens a clause of a routine header (`EXECUTE AS CALLER`, `COMMENT = ...`, `AS`).
+fn starts_routine_clause(token: &SyntaxToken) -> bool {
+    const STARTS: &[&str] = &[
+        "artifact_repository",
+        "as",
+        "called",
+        "comment",
+        "copy",
+        "execute",
+        "external_access_integrations",
+        "handler",
+        "immutable",
+        "imports",
+        "memoizable",
+        "packages",
+        "runtime_version",
+        "secrets",
+        "strict",
+        "target_path",
+        "volatile",
+    ];
+    STARTS
+        .iter()
+        .any(|word| token.text().eq_ignore_ascii_case(word))
+}
+
+/// Whether the source has a line break between `token` and the code before it.
+fn starts_line(token: &SyntaxToken) -> bool {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .take_while(|token| token.kind().is_trivia())
+        .any(|token| token.text().contains('\n'))
+}
+
+fn previous_word(token: &SyntaxToken) -> Option<String> {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .find(|token| !token.kind().is_trivia())
+        .map(|token| token.text().to_string())
 }

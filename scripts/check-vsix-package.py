@@ -19,6 +19,7 @@ def validate(path: Path) -> None:
         required = {
             "extension/dist/extension.js",
             "extension/package.json",
+            "extension/mysql.tmLanguage.json",
             "extension/snowflake.tmLanguage.json",
             "extension/vendor/sql_dialect_fmt_wasm.wasm",
         }

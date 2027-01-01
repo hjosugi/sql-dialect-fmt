@@ -1,7 +1,7 @@
 {
   "name": "snowflake-sql-sql-dialect-fmt",
   "displayName": "Snowflake SQL (sql-dialect-fmt)",
-  "description": "Local Snowflake and Databricks SQL formatting, syntax highlighting, and optional LSP diagnostics, hover, and completion.",
+  "description": "Format Snowflake SQL the way your CI checks it. Local formatter and syntax highlighting that follow your sql-dialect-fmt.toml.",
   "version": "1.29.2",
   "publisher": "sql-dialect-fmt",
   "license": "0BSD",
@@ -51,7 +51,8 @@
     "onLanguage:sql-plsql",
     "onLanguage:sql-singlestoredb",
     "onLanguage:sql-tidb",
-    "onLanguage:sql-standard"
+    "onLanguage:sql-standard",
+    "onLanguage:sql"
   ],
   "keywords": [
     "snowflake",
@@ -74,6 +75,7 @@
     "LICENSE.md",
     "README.md",
     "language-configuration.json",
+    "mysql.tmLanguage.json",
     "package.json",
     "snowflake.tmLanguage.json",
     "sql.tmLanguage.json",
@@ -91,195 +93,306 @@
     "vscode-textmate": "^9.4.1"
   },
   "contributes": {
+    "configurationDefaults": {
+      "[snowflake-sql][sql-postgresql][sql-mysql][sql-mariadb][sql-sqlite][sql-transactsql][sql-bigquery][sql-clickhouse][sql-duckdb][sql-spark][sql-databricks][sql-redshift][sql-trino][sql-hive][sql-db2][sql-db2i][sql-n1ql][sql-plsql][sql-singlestoredb][sql-tidb][sql-standard]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      }
+    },
     "commands": [
       {
         "command": "sqlDialectFmt.openSettings",
-        "title": "sql-dialect-fmt: Open Formatter Settings"
+        "category": "Snowflake SQL",
+        "title": "Open Formatter Settings"
       },
       {
         "command": "sqlDialectFmt.restartLanguageServer",
-        "title": "sql-dialect-fmt: Restart Language Server"
+        "category": "Snowflake SQL",
+        "title": "Restart Language Server"
       }
     ],
-    "configuration": {
-      "title": "Snowflake SQL (sql-dialect-fmt)",
-      "properties": {
-        "sqlDialectFmt.dialect": {
-          "type": "string",
-          "enum": [
-            "snowflake",
-            "databricks",
-            "spark",
-            "bigquery",
-            "clickhouse",
-            "db2",
-            "db2i",
-            "duckdb",
-            "hive",
-            "mariadb",
-            "mysql",
-            "tidb",
-            "n1ql",
-            "plsql",
-            "postgresql",
-            "redshift",
-            "singlestoredb",
-            "sqlite",
-            "sql",
-            "transactsql",
-            "trino"
-          ],
-          "default": "snowflake",
-          "markdownDescription": "SQL dialect used when formatting `snowflake-sql` documents. Aliases such as `oracle`, `tsql`, `postgres`, and `presto` are accepted."
-        },
-        "sqlDialectFmt.lineWidth": {
-          "type": "integer",
-          "default": 80,
-          "minimum": 1,
-          "description": "Target line width the formatter tries to stay within before wrapping."
-        },
-        "sqlDialectFmt.indentWidth": {
-          "type": "integer",
-          "default": 2,
-          "minimum": 1,
-          "maximum": 16,
-          "description": "Number of spaces per indentation level."
-        },
-        "sqlDialectFmt.uppercaseKeywords": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Deprecated compatibility setting. Use `sqlDialectFmt.keywordCase`.",
-          "deprecationMessage": "Use sqlDialectFmt.keywordCase instead."
-        },
-        "sqlDialectFmt.keywordCase": {
-          "type": "string",
-          "enum": [
-            "upper",
-            "lower",
-            "preserve"
-          ],
-          "enumDescriptions": [
-            "Write recognized SQL keywords in upper case.",
-            "Write recognized SQL keywords in lower case.",
-            "Keep each recognized keyword's source spelling."
-          ],
-          "default": "upper",
-          "description": "Letter case used for recognized SQL keywords."
-        },
-        "sqlDialectFmt.selectItemLayout": {
-          "type": "string",
-          "enum": [
-            "vertical",
-            "auto"
-          ],
-          "default": "vertical",
-          "markdownDescription": "Use `vertical` for one top-level SELECT item per line, or `auto` to keep short lists inline and wrap at `lineWidth`."
-        },
-        "sqlDialectFmt.commaStyle": {
-          "type": "string",
-          "enum": [
-            "trailing",
-            "leading"
-          ],
-          "default": "trailing",
-          "description": "Place commas after the preceding item or before the following item when a list wraps."
-        },
-        "sqlDialectFmt.lineEnding": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "lf",
-            "crlf"
-          ],
-          "default": "auto",
-          "description": "Output line endings. Auto preserves the first line ending found in the document."
-        },
-        "sqlDialectFmt.dataTypeCase": {
-          "type": "string",
-          "enum": [
-            "upper",
-            "lower",
-            "preserve"
-          ],
-          "default": "preserve",
-          "description": "Letter case for built-in data-type words in type positions."
-        },
-        "sqlDialectFmt.functionCase": {
-          "type": "string",
-          "enum": [
-            "upper",
-            "lower",
-            "preserve"
-          ],
-          "default": "preserve",
-          "description": "Letter case for recognized function names."
-        },
-        "sqlDialectFmt.identifierCase": {
-          "type": "string",
-          "enum": [
-            "upper",
-            "lower",
-            "preserve"
-          ],
-          "default": "preserve",
-          "description": "Letter case for unquoted identifiers that are not keywords, types, or function names."
-        },
-        "sqlDialectFmt.logicalOperatorNewline": {
-          "type": "string",
-          "enum": [
-            "before",
-            "after"
-          ],
-          "default": "before",
-          "description": "Where AND/OR sit when a boolean expression wraps across lines."
-        },
-        "sqlDialectFmt.denseOperators": {
-          "type": "boolean",
-          "default": false,
-          "description": "Pack binary operators without surrounding spaces (price+(price*tax))."
-        },
-        "sqlDialectFmt.useTabs": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Indent with tab characters instead of spaces. `sqlDialectFmt.indentWidth` still sets one tab's width."
-        },
-        "sqlDialectFmt.newlineBeforeSemicolon": {
-          "type": "boolean",
-          "default": false,
-          "description": "Place the statement-terminating semicolon on its own line."
-        },
-        "sqlDialectFmt.linesBetweenQueries": {
-          "type": "integer",
-          "minimum": 0,
-          "markdownDescription": "Force this many blank lines between top-level statements. Leave unset to preserve the author's grouping."
-        },
-        "sqlDialectFmt.expressionWidth": {
-          "type": "integer",
-          "minimum": 1,
-          "markdownDescription": "Flat width cap for parenthesized lists before they wrap. Leave unset to use `sqlDialectFmt.lineWidth`."
-        },
-        "sqlDialectFmt.useEditorIndentation": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Use the active editor's `editor.tabSize` for indentation. Disable to use `sqlDialectFmt.indentWidth`."
-        },
-        "sqlDialectFmt.lsp.enabled": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Opt in to the `sql-dialect-fmt-lsp` language server for diagnostics, hover, completion, semantic tokens, document symbols, folding, and on-type formatting (install it with `cargo install sql-dialect-fmt-lsp`). When the server is running it also takes over formatting; when the binary is missing the extension silently falls back to the bundled WebAssembly formatter."
-        },
-        "sqlDialectFmt.lsp.path": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Path to the `sql-dialect-fmt-lsp` executable. Leave empty to look it up on `PATH`."
-        },
-        "sqlDialectFmt.lint": {
-          "type": "object",
-          "default": {},
-          "markdownDescription": "Lint diagnostic toggles forwarded to the `sql-dialect-fmt-lsp` language server, e.g. `{ \"enabled\": true, \"selectWildcard\": false, \"largeInListThreshold\": 32 }`. Only used while the LSP client is enabled and running."
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sqlDialectFmt.restartLanguageServer",
+          "when": "config.sqlDialectFmt.lsp.enabled"
+        }
+      ]
+    },
+    "configuration": [
+      {
+        "title": "Formatting",
+        "order": 1,
+        "properties": {
+          "sqlDialectFmt.dialect": {
+            "order": 1,
+            "type": "string",
+            "enum": [
+              "",
+              "snowflake",
+              "redshift",
+              "hive",
+              "bigquery",
+              "clickhouse",
+              "n1ql",
+              "databricks",
+              "db2i",
+              "duckdb",
+              "db2",
+              "mariadb",
+              "mysql",
+              "plsql",
+              "postgresql",
+              "singlestoredb",
+              "spark",
+              "transactsql",
+              "sqlite",
+              "sql",
+              "tidb",
+              "trino"
+            ],
+            "enumItemLabels": [
+              "Follow the language mode",
+              "Snowflake",
+              "Amazon Redshift",
+              "Apache Hive",
+              "BigQuery",
+              "ClickHouse",
+              "Couchbase N1QL",
+              "Databricks SQL",
+              "DB2 for i",
+              "DuckDB",
+              "IBM DB2",
+              "MariaDB",
+              "MySQL",
+              "Oracle PL/SQL",
+              "PostgreSQL",
+              "SingleStoreDB",
+              "Spark SQL",
+              "SQL Server (T-SQL)",
+              "SQLite",
+              "Standard SQL",
+              "TiDB",
+              "Trino"
+            ],
+            "default": "",
+            "markdownDescription": "SQL dialect. `.sql` files are Snowflake unless set here or in the language mode. Under a `sql-dialect-fmt.toml`, that file decides the style: the formatting settings here are ignored, except this one when the file names no `dialect`. The command line does not read these settings, so name the dialect in that file for a team."
+          },
+          "sqlDialectFmt.lineWidth": {
+            "order": 2,
+            "type": "integer",
+            "default": 80,
+            "minimum": 1,
+            "markdownDescription": "Target line width the formatter tries to stay within before wrapping. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.indentWidth": {
+            "order": 3,
+            "type": "integer",
+            "default": 2,
+            "minimum": 1,
+            "maximum": 16,
+            "markdownDescription": "Number of spaces per indentation level. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.uppercaseKeywords": {
+            "order": 21,
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Deprecated compatibility setting. Use `sqlDialectFmt.keywordCase`.",
+            "deprecationMessage": "Use sqlDialectFmt.keywordCase instead."
+          },
+          "sqlDialectFmt.keywordCase": {
+            "order": 5,
+            "type": "string",
+            "enum": [
+              "upper",
+              "lower",
+              "preserve"
+            ],
+            "enumDescriptions": [
+              "Write recognized SQL keywords in upper case.",
+              "Write recognized SQL keywords in lower case.",
+              "Keep each recognized keyword's source spelling."
+            ],
+            "default": "upper",
+            "markdownDescription": "Letter case used for recognized SQL keywords. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.selectItemLayout": {
+            "order": 6,
+            "type": "string",
+            "enum": [
+              "vertical",
+              "auto"
+            ],
+            "default": "vertical",
+            "markdownDescription": "`vertical`: one selected column per line. `auto`: keep short column lists on one line. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.commaStyle": {
+            "order": 7,
+            "type": "string",
+            "enum": [
+              "trailing",
+              "leading"
+            ],
+            "default": "trailing",
+            "markdownDescription": "Where the comma goes in a list written one item per line: `trailing` writes `a,`, `leading` writes `, b`. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.lineEnding": {
+            "order": 17,
+            "type": "string",
+            "enum": [
+              "auto",
+              "lf",
+              "crlf"
+            ],
+            "default": "auto",
+            "markdownDescription": "Line endings of the result. `auto` keeps what the file has. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.dataTypeCase": {
+            "order": 11,
+            "type": "string",
+            "enum": [
+              "upper",
+              "lower",
+              "preserve"
+            ],
+            "default": "preserve",
+            "markdownDescription": "Letter case for data types, such as VARCHAR. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.functionCase": {
+            "order": 10,
+            "type": "string",
+            "enum": [
+              "upper",
+              "lower",
+              "preserve"
+            ],
+            "default": "preserve",
+            "markdownDescription": "Letter case for function names, such as COUNT. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.identifierCase": {
+            "order": 12,
+            "type": "string",
+            "enum": [
+              "upper",
+              "lower",
+              "preserve"
+            ],
+            "default": "preserve",
+            "markdownDescription": "Letter case for table and column names written without quotes. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.logicalOperatorNewline": {
+            "order": 8,
+            "type": "string",
+            "enum": [
+              "before",
+              "after"
+            ],
+            "default": "before",
+            "markdownDescription": "When a condition takes several lines, put `AND`/`OR` at the start of a line (`before`) or at its end (`after`). Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.denseOperators": {
+            "order": 14,
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "No spaces around operators: `price+(price*tax)`. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.useTabs": {
+            "order": 16,
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "Indent with tab characters instead of spaces. `sqlDialectFmt.indentWidth` still sets one tab's width. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.newlineBeforeSemicolon": {
+            "order": 15,
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "Put the ; that ends a statement on its own line. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.linesBetweenQueries": {
+            "order": 9,
+            "type": ["integer", "null"],
+            "default": null,
+            "minimum": 0,
+            "markdownDescription": "Put exactly this many empty lines between statements. Unset, yours are kept (at most one). Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.expressionWidth": {
+            "order": 13,
+            "type": ["integer", "null"],
+            "default": null,
+            "minimum": 1,
+            "markdownDescription": "Write a list in brackets one item per line once it is longer than this, even if the line would fit. Unset, only `sqlDialectFmt.lineWidth` counts. Not used where a `sql-dialect-fmt.toml` exists."
+          },
+          "sqlDialectFmt.useEditorIndentation": {
+            "order": 18,
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "Indent by the editor's `editor.tabSize` instead of `sqlDialectFmt.indentWidth` and the project's `sql-dialect-fmt.toml`. Files formatted this way can differ from what CI (the command line) expects."
+        }
+        }
+      },
+      {
+        "title": "Language server (optional)",
+        "order": 2,
+        "properties": {
+          "sqlDialectFmt.lsp.enabled": {
+            "order": 18,
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "Use the `sql-dialect-fmt-lsp` language server for lint warnings, hover, completion, outline and folding (install it with `cargo install sql-dialect-fmt-lsp`). It also formats while it runs; if it cannot start, a warning says why and the built-in formatter is used."
+          },
+          "sqlDialectFmt.lsp.path": {
+            "order": 19,
+            "type": "string",
+            "default": "",
+            "markdownDescription": "Path to the `sql-dialect-fmt-lsp` executable. Leave empty to look it up on `PATH`."
+          },
+          "sqlDialectFmt.lint": {
+            "order": 20,
+            "type": "object",
+            "default": {},
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "markdownDescription": "Turn every rule on or off."
+              },
+              "deleteWithoutWhere": {
+                "type": "boolean",
+                "markdownDescription": "`DELETE` without `WHERE`."
+              },
+              "updateWithoutWhere": {
+                "type": "boolean",
+                "markdownDescription": "`UPDATE` without `WHERE`."
+              },
+              "commaJoin": {
+                "type": "boolean",
+                "markdownDescription": "Tables joined with a comma in `FROM`."
+              },
+              "selectWildcard": {
+                "type": "boolean",
+                "markdownDescription": "`SELECT *`."
+              },
+              "orderByOrdinal": {
+                "type": "boolean",
+                "markdownDescription": "`ORDER BY 1`."
+              },
+              "largeInList": {
+                "type": "boolean",
+                "markdownDescription": "Very long `IN (...)` lists."
+              },
+              "largeInListThreshold": {
+                "type": "integer",
+                "markdownDescription": "How many values make an `IN` list very long."
+              },
+              "unsupportedEmbeddedLanguage": {
+                "type": "boolean",
+                "markdownDescription": "Routine bodies in a language the formatter leaves as written."
+              }
+            },
+            "markdownDescription": "Which warnings the language server shows, e.g. `{ \"selectWildcard\": false, \"largeInListThreshold\": 32 }`. Needs `sqlDialectFmt.lsp.enabled`."
+        }
         }
       }
-    },
+    ],
     "languages": [
       {
         "id": "snowflake-sql",
@@ -513,13 +626,13 @@
       },
       {
         "language": "sql-mysql",
-        "scopeName": "source.sql.dialect-fmt",
-        "path": "./sql.tmLanguage.json"
+        "scopeName": "source.sql.dialect-fmt.mysql",
+        "path": "./mysql.tmLanguage.json"
       },
       {
         "language": "sql-mariadb",
-        "scopeName": "source.sql.dialect-fmt",
-        "path": "./sql.tmLanguage.json"
+        "scopeName": "source.sql.dialect-fmt.mysql",
+        "path": "./mysql.tmLanguage.json"
       },
       {
         "language": "sql-sqlite",
@@ -533,8 +646,8 @@
       },
       {
         "language": "sql-bigquery",
-        "scopeName": "source.sql.dialect-fmt",
-        "path": "./sql.tmLanguage.json"
+        "scopeName": "source.sql.dialect-fmt.mysql",
+        "path": "./mysql.tmLanguage.json"
       },
       {
         "language": "sql-clickhouse",
@@ -593,13 +706,13 @@
       },
       {
         "language": "sql-singlestoredb",
-        "scopeName": "source.sql.dialect-fmt",
-        "path": "./sql.tmLanguage.json"
+        "scopeName": "source.sql.dialect-fmt.mysql",
+        "path": "./mysql.tmLanguage.json"
       },
       {
         "language": "sql-tidb",
-        "scopeName": "source.sql.dialect-fmt",
-        "path": "./sql.tmLanguage.json"
+        "scopeName": "source.sql.dialect-fmt.mysql",
+        "path": "./mysql.tmLanguage.json"
       },
       {
         "language": "sql-standard",

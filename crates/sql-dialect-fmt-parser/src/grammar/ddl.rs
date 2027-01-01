@@ -19,6 +19,7 @@ const CREATE_MODIFIER_CONTEXTUAL_WORDS: &[ContextualKeyword] = &[
 const NAMED_OBJECT_CONTEXTUAL_WORDS: &[ContextualKeyword] = &[
     ContextualKeyword::Schema,
     ContextualKeyword::Database,
+    ContextualKeyword::Alert,
     ContextualKeyword::Stage,
     ContextualKeyword::Sequence,
     ContextualKeyword::Stream,
@@ -120,7 +121,7 @@ pub(super) fn create_stmt(p: &mut Parser) {
     // Modifiers before the object kind (SECURE / TEMPORARY / TRANSIENT / MATERIALIZED / ...). Stop
     // at the object-kind word so the right sub-rule sees it; also stop at a query/body `AS` and the
     // statement end so a malformed prefix can never run away.
-    while !at_object_kind(p) && !at_stmt_terminator(p) && !at_create_body(p) {
+    while !(at_object_kind(p) && !p.nth_at(1, EQ)) && !at_stmt_terminator(p) && !at_create_body(p) {
         // Contextual modifier words (`MATERIALIZED`, `LOCAL`, `GLOBAL`) precede the object kind;
         // up-case them like keywords. Reserved modifiers (SECURE/TEMP/TRANSIENT/…) up-case already.
         if p.nth_any_contextual(0, CREATE_MODIFIER_CONTEXTUAL_WORDS) {
@@ -137,7 +138,7 @@ pub(super) fn create_stmt(p: &mut Parser) {
         create_routine(p);
     } else if at_policy_object_kind(p) {
         create_policy(p);
-    } else if at_named_object_kind(p) {
+    } else if at_named_object_kind(p) && !p.nth_at(1, EQ) {
         create_object(p);
     } else {
         create_other(p);
@@ -227,6 +228,11 @@ fn object_kind_words(p: &mut Parser) {
         }
     } else if p.nth_contextual(0, ContextualKeyword::Tag) {
         p.bump_as(CONTEXTUAL_KEYWORD);
+    } else if p.nth_contextual(0, ContextualKeyword::Database)
+        && p.nth_contextual(1, ContextualKeyword::Role)
+    {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+        p.bump_as(CONTEXTUAL_KEYWORD);
     } else if p.at_keyword() {
         // A reserved object keyword (TASK / WAREHOUSE / TABLE / …) — already up-cased by bump_any.
         p.bump_any();
@@ -282,6 +288,16 @@ fn object_property_region(p: &mut Parser) {
             stream_source(p);
         } else if p.at(AFTER_KW) {
             task_after(p);
+        } else if p.at(IF_KW) && p.nth_at(1, L_PAREN) {
+            // CREATE ALERT … IF (EXISTS (<query>)) THEN <action>.
+            let m = p.start();
+            p.bump(IF_KW);
+            expr(p);
+            m.complete(p, OBJECT_PROPERTY);
+            if p.at(THEN_KW) {
+                p.bump(THEN_KW);
+                create_body(p);
+            }
         } else if p.at(WHEN_KW) {
             // CREATE TASK … WHEN <boolean_expr>.
             let m = p.start();
@@ -370,8 +386,38 @@ fn is_semantic_view_contextual_word(p: &Parser) -> bool {
 /// bare flag word. Always consumes at least one token.
 fn object_property(p: &mut Parser) {
     let m = p.start();
+    // Clauses of several words and a name, which would otherwise be a property each.
+    if p.nth_contextual(0, ContextualKeyword::Clone) {
+        p.bump_as(CONTEXTUAL_KEYWORD); // CLONE
+        if p.at_name() {
+            name_ref(p);
+        }
+        if super::query::at_time_travel(p) {
+            super::query::time_travel(p);
+        }
+        m.complete(p, OBJECT_PROPERTY);
+        return;
+    }
+    if p.at(FROM_KW) && p.nth_contextual(1, ContextualKeyword::Share) {
+        p.bump(FROM_KW);
+        p.bump_as(CONTEXTUAL_KEYWORD); // SHARE
+        if p.at_name() {
+            name_ref(p);
+        }
+        m.complete(p, OBJECT_PROPERTY);
+        return;
+    }
+    if p.nth_contextual(0, ContextualKeyword::Managed)
+        && p.nth_contextual(1, ContextualKeyword::Access)
+    {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+        p.bump_as(CONTEXTUAL_KEYWORD);
+        m.complete(p, OBJECT_PROPERTY);
+        return;
+    }
     let is_allowed_values = p.nth_contextual(0, ContextualKeyword::AllowedValues);
-    if is_allowed_values {
+    let is_tag = p.nth_contextual(0, ContextualKeyword::Tag) && p.nth_at(1, L_PAREN);
+    if is_allowed_values || is_tag {
         p.bump_as(CONTEXTUAL_KEYWORD);
     } else {
         p.bump_any(); // the property name / flag word (kept verbatim; values are case-sensitive)
@@ -393,6 +439,9 @@ fn object_property(p: &mut Parser) {
     } else {
         // Bare option words like `START WITH 1` / `INCREMENT BY 1` where the `=` is omitted, or a
         // standalone flag (`NOORDER`). Absorb the immediate value tail so it stays on one line.
+        if p.at(L_PAREN) {
+            balanced_parens(p); // `TAG (...)`, `CONTACT (...)`
+        }
         while at_property_value_tail(p) {
             p.bump_any();
         }
@@ -669,7 +718,11 @@ fn create_view(p: &mut Parser) {
     if_exists_clause(p);
     name_ref(p);
     if p.at(L_PAREN) {
-        column_list(p);
+        if has_column_options(p) {
+            column_def_list(p); // (a COMMENT '...', b MASKING POLICY p)
+        } else {
+            column_list(p);
+        }
     }
     // Tolerate view options (COMMENT = '...', masking policies, ...) up to the defining query,
     // up-casing recognized DDL words so they format like keywords.
@@ -680,6 +733,24 @@ fn create_view(p: &mut Parser) {
     if p.at(SELECT_KW) || p.at(WITH_KW) || p.at(VALUES_KW) || p.at(L_PAREN) {
         query_expr(p);
     }
+}
+
+/// Whether some entry of the parenthesized column list at hand says more than a name.
+fn has_column_options(p: &Parser) -> bool {
+    let mut i = 1;
+    while i < 4096 {
+        if p.nth_at(i, R_PAREN) || p.nth_at(i, EOF) {
+            return false;
+        }
+        if !p.nth_at(i + 1, COMMA) && !p.nth_at(i + 1, R_PAREN) {
+            return true;
+        }
+        if p.nth_at(i + 1, R_PAREN) {
+            return false;
+        }
+        i += 2;
+    }
+    false
 }
 
 fn create_table(p: &mut Parser) {
@@ -701,6 +772,9 @@ fn create_table(p: &mut Parser) {
         p.bump_as(CONTEXTUAL_KEYWORD); // CLONE
         if p.at_name() {
             name_ref(p);
+        }
+        if super::query::at_time_travel(p) {
+            super::query::time_travel(p);
         }
     }
     // Tolerate table options (CLUSTER BY (...), COMMENT = '...', ...) up to an optional CTAS query,
@@ -840,7 +914,8 @@ fn column_def(p: &mut Parser) {
     // option, e.g. a column named `comment`), so that leading token is taken verbatim, never
     // up-cased, before the constraint words that follow it are tagged.
     let starts_with_constraint = p.nth_any_contextual(0, DDL_CONSTRAINT_START_CONTEXTUAL_WORDS);
-    if !starts_with_constraint && !p.at(COMMA) && !p.at(R_PAREN) && !p.at_eof() {
+    // A `(` is not a name: taking it as one would let its `)` close the whole list.
+    if !starts_with_constraint && !p.at(L_PAREN) && !p.at(COMMA) && !p.at(R_PAREN) && !p.at_eof() {
         p.bump_any(); // the column name (verbatim, even if it spells a contextual word)
     }
     balanced_token_run_until(p, |p| p.at(COMMA) || p.at(R_PAREN), bump_ddl_word);
@@ -1063,7 +1138,9 @@ fn bump_alter_word(p: &mut Parser) {
 /// At a `COMMENT ON …` statement. `comment` is a contextual keyword recognized only before `ON`, so
 /// the very common `comment` column/identifier is never mistaken for this statement.
 pub(super) fn at_comment_stmt(p: &Parser) -> bool {
-    p.nth_contextual(0, ContextualKeyword::Comment) && p.nth_at(1, ON_KW)
+    p.nth_contextual(0, ContextualKeyword::Comment)
+        && (p.nth_at(1, ON_KW)
+            || (p.nth_at(1, IF_KW) && p.nth_at(2, EXISTS_KW) && p.nth_at(3, ON_KW)))
 }
 
 /// `COMMENT ON <object> IS '<text>'` (or `COMMENT IF EXISTS …`). Parsed leniently as a flat token

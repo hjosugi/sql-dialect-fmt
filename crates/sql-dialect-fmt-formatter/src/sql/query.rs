@@ -1,17 +1,17 @@
 //! Query-expression lowering: the `SELECT` pipeline and the query expressions that nest it —
 //! subqueries, set operations, `WITH` queries, `MATCH_RECOGNIZE`, and flow pipelines.
 
-use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode};
+use sql_dialect_fmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 use SyntaxKind::*;
 
 use crate::doc::{
-    concat, empty, group, group_expanded, hard_line, if_group_breaks, indent, join, line,
-    soft_line, space, text, Doc,
+    concat, empty, group, group_expanded, hard_line, indent, line, soft_line, space, text, Doc,
 };
 use crate::{CommaStyle, SelectItemLayout};
 
-use super::expr::{hard_item_sep, has_trailing_comma, item_sep};
-use super::{trimmed_text, Lowerer};
+use super::expr::{hard_item_sep, has_trailing_comma, item_sep, join_items, ListItem};
+use super::scripting::first_code_token;
+use super::{blank_line_before, Lowerer};
 
 impl Lowerer {
     /// Lower a `SELECT_STMT`: a `SELECT <list>` header group followed by one clause per line.
@@ -67,12 +67,8 @@ impl Lowerer {
 
     fn lower_select_list(&mut self, list: &SyntaxNode, trailing_comma: bool) -> Doc {
         let items = self.lower_items(list.children().filter(|n| n.kind() == SELECT_ITEM));
-        let alignment = if self.ctx.comma_style == CommaStyle::Leading && items.len() > 1 {
-            if_group_breaks(text("  "), empty())
-        } else {
-            empty()
-        };
-        let mut doc = concat(vec![alignment, join(item_sep(self.ctx.comma_style), items)]);
+        let style = self.ctx.comma_style;
+        let mut doc = join_items(items, style == CommaStyle::Leading, item_sep(style));
         if trailing_comma {
             // Re-emit the author's trailing comma (a token of the list, not of any item).
             doc = concat(vec![doc, text(",")]);
@@ -90,9 +86,15 @@ impl Lowerer {
         }
     }
 
-    /// `FROM` with each `JOIN` on its own line (aligned under `FROM`); comma-separated tables stay
-    /// inline. Layout only — the token stream is untouched.
+    /// `FROM` with each `JOIN` on its own line (aligned under `FROM`). Layout only — the token
+    /// stream is untouched.
     fn lower_from(&mut self, node: &SyntaxNode) -> Doc {
+        if node
+            .children_with_tokens()
+            .any(|child| child.kind() == COMMA)
+        {
+            return self.lower_from_list(node);
+        }
         let mut parts = Vec::new();
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
@@ -109,6 +111,77 @@ impl Lowerer {
             }
         }
         concat(parts)
+    }
+
+    /// `FROM a, b`: on one line while it fits, else one table to a line.
+    fn lower_from_list(&mut self, node: &SyntaxNode) -> Doc {
+        let mut head = Vec::new();
+        let mut items = Vec::new();
+        // What stands between two commas: a table, with its alias and joins.
+        let mut item: Option<(Option<Doc>, bool, Vec<Doc>)> = None;
+        for child in node.children_with_tokens() {
+            if child.kind().is_trivia() {
+                continue;
+            }
+            if head.is_empty() {
+                if let Some(token) = child.as_token() {
+                    head.push(self.token(token));
+                    continue;
+                }
+            }
+            if child.kind() == COMMA {
+                if let Some((above, gap, parts)) = item.take() {
+                    items.push(ListItem {
+                        above,
+                        gap,
+                        doc: concat(parts),
+                    });
+                }
+                continue;
+            }
+            if item.is_none() {
+                self.reset();
+                self.after_block_comment = false;
+                let first = match &child {
+                    SyntaxElement::Node(node) => first_code_token(node),
+                    SyntaxElement::Token(token) => Some(token.clone()),
+                };
+                let gap = first.is_some_and(|token| blank_line_before(&token));
+                let above = child
+                    .as_node()
+                    .and_then(|node| self.take_comments_above(node));
+                item = Some((above, gap, Vec::new()));
+            }
+            let Some((_, _, parts)) = &mut item else {
+                continue;
+            };
+            match child {
+                SyntaxElement::Token(token) => parts.push(self.token(&token)),
+                SyntaxElement::Node(node) => {
+                    if matches!(node.kind(), JOIN | LATERAL_VIEW) {
+                        parts.push(hard_line());
+                        self.reset();
+                    }
+                    parts.push(self.lower_node(&node));
+                }
+            }
+        }
+        if let Some((above, gap, parts)) = item {
+            items.push(ListItem {
+                above,
+                gap,
+                doc: concat(parts),
+            });
+        }
+        let body = join_items(
+            items,
+            self.ctx.comma_style == CommaStyle::Leading,
+            item_sep(self.ctx.comma_style),
+        );
+        group(concat(vec![
+            concat(head),
+            indent(concat(vec![line(), body])),
+        ]))
     }
 
     /// A `KEYWORD item, item` clause (`ORDER BY`, `GROUP BY`) whose items wrap one-per-line when
@@ -129,8 +202,7 @@ impl Lowerer {
                 // Commas between items are dropped here; the join re-synthesizes them.
             } else if let Some(node) = child.as_node() {
                 seen_item = true;
-                self.reset();
-                items.push(self.lower_node(node));
+                items.push(self.lower_item(node));
             }
         }
         if items.is_empty() {
@@ -138,7 +210,11 @@ impl Lowerer {
         }
         let body = indent(concat(vec![
             line(),
-            join(item_sep(self.ctx.comma_style), items),
+            join_items(
+                items,
+                self.ctx.comma_style == CommaStyle::Leading,
+                item_sep(self.ctx.comma_style),
+            ),
         ]));
         group(concat(vec![concat(head), body]))
     }
@@ -160,6 +236,7 @@ impl Lowerer {
                 clauses.push(concat(vec![hard_line(), self.lower_node(node)]));
             }
         }
+        clauses.extend(self.lines_above_closer(node, R_PAREN));
         self.resume_after(R_PAREN);
         concat(vec![
             concat(head),
@@ -184,7 +261,7 @@ impl Lowerer {
             } else if let Some(node) = child.as_node() {
                 // `node.text()` can carry the leading inter-token space on a reparse; trim it so the
                 // single explicit space stays idempotent.
-                parts.push(concat(vec![space(), trimmed_text(node)]));
+                parts.push(concat(vec![space(), self.verbatim_node(node)]));
                 self.resume_after(R_PAREN);
             }
         }
@@ -253,14 +330,88 @@ impl Lowerer {
     /// A parenthesized subquery `( query )`: inline when it fits, otherwise the body is indented on
     /// its own lines. A multi-clause inner `SELECT` carries hard lines, which force the break.
     pub(super) fn lower_subquery(&mut self, node: &SyntaxNode) -> Doc {
-        let open_sep = self.sep_before(L_PAREN);
         let inner = node.children().next();
+        // `LET x := (SELECT ...)` and friends stay on one line while short, like `IN (SELECT ...)`.
+        let in_statement_tail = node.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                SET_STMT | LET_STMT | ASSIGN_STMT | RETURN_STMT | SCRIPT_STMT | DECLARE_ITEM
+            )
+        });
+        if in_statement_tail {
+            if let Some(query) = inner.as_ref().filter(|n| self.reads_on_one_line(n)) {
+                return self.lower_inline_query(query);
+            }
+        }
+        self.lower_query_block(inner)
+    }
+
+    /// Whether a parenthesized query is short enough to sit inside its line.
+    pub(super) fn reads_on_one_line(&self, query: &SyntaxNode) -> bool {
+        // A comment between the `(` and what precedes it would end up inside, and one before the
+        // `)` would end up outside.
+        let commented_before = query.first_token().is_some_and(|first| {
+            std::iter::successors(first.prev_token(), |token| token.prev_token())
+                .take_while(|token| token.kind().is_trivia() || token.kind() == L_PAREN)
+                .any(|token| token.kind().is_comment())
+        });
+        let commented_after = query.last_token().is_some_and(|last| {
+            std::iter::successors(last.next_token(), |token| token.next_token())
+                .take_while(|token| token.kind().is_trivia())
+                .any(|token| token.kind().is_comment())
+        });
+        if commented_before || commented_after {
+            return false;
+        }
+        let limit = self.ctx.line_width * 2 / 3;
+        let mut width = 0;
+        for token in query
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+        {
+            if token.kind().is_comment() {
+                return false;
+            }
+            if !token.kind().is_trivia() {
+                width += token.text().chars().count() + 1;
+                // Stop early: nested queries would otherwise be walked once per level.
+                if width > limit {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// `(query)` on the current line.
+    pub(super) fn lower_inline_query(&mut self, query: &SyntaxNode) -> Doc {
+        let open_sep = self.sep_before(L_PAREN);
         self.reset();
+        let body = self.lower_node(query);
+        self.resume_after(R_PAREN);
+        concat(vec![open_sep, text("("), body, text(")")])
+    }
+
+    /// `(`, the query indented on its own lines, `)`.
+    pub(super) fn lower_query_block(&mut self, inner: Option<SyntaxNode>) -> Doc {
+        let open_sep = self.sep_before(L_PAREN);
+        self.reset();
+        let closer = inner
+            .as_ref()
+            .and_then(|query| query.last_token())
+            .and_then(|last| {
+                std::iter::successors(last.next_token(), |token| token.next_token())
+                    .find(|token| !token.kind().is_trivia())
+            })
+            .filter(|token| token.kind() == R_PAREN);
         let body = inner.map(|n| self.lower_query(&n)).unwrap_or_else(empty);
+        let tail = closer
+            .map(|closer| self.closing_lines(&closer))
+            .unwrap_or_default();
         self.resume_after(R_PAREN);
         let content = concat(vec![
             text("("),
-            indent(concat(vec![soft_line(), body])),
+            indent(concat(vec![soft_line(), body, concat(tail)])),
             soft_line(),
             text(")"),
         ]);
@@ -329,6 +480,7 @@ impl Lowerer {
     fn lower_with_clause(&mut self, node: &SyntaxNode) -> Doc {
         let mut head = Vec::new(); // `WITH` and an optional `RECURSIVE`
         let mut ctes = Vec::new();
+        let mut head_commented = false;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
                 if token.kind().is_trivia() || token.kind() == COMMA {
@@ -336,16 +488,17 @@ impl Lowerer {
                 }
                 if ctes.is_empty() {
                     head.push(self.token(token));
+                    head_commented |= self.line_comment_pending;
                 }
             } else if let Some(node) = child.as_node() {
-                self.reset();
-                ctes.push(self.lower_node(node));
+                ctes.push(self.lower_item(node));
             }
         }
         concat(vec![
             concat(head),
-            space(),
-            join(hard_item_sep(self.ctx.comma_style), ctes),
+            // A `--` comment after `WITH` ends its line.
+            if head_commented { hard_line() } else { space() },
+            join_items(ctes, false, hard_item_sep(self.ctx.comma_style)),
         ])
     }
 }

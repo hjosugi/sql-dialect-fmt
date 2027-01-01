@@ -133,6 +133,9 @@ fn malformed_inputs_recover_losslessly() {
         "SELECT a FROM t WHERE a IN (1, 2,",
         "SELECT $$unterminated",
         "SELECT \"unterminated",
+        // Looks like a typed lambda parameter, but no type stands before the arrow.
+        "SELECT f(xs, x from -> x + 1) FROM t",
+        "SELECT f(a ( -> 1) FROM t",
     ] {
         recovers(sql);
     }

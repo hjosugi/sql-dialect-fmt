@@ -36,16 +36,33 @@
     }
   ],
   "repository": {
+    "snowsql-command": {
+      "match": "^\\s*(![A-Za-z]+)\\b(.*)$",
+      "captures": {
+        "1": {
+          "name": "keyword.control.snowsql"
+        },
+        "2": {
+          "name": "string.unquoted.argument.snowsql"
+        }
+      }
+    },
     "sql-content": {
       "patterns": [
         {
           "include": "#comments"
         },
         {
+          "include": "#snowsql-command"
+        },
+        {
           "include": "#template-placeholder"
         },
         {
           "include": "#strings"
+        },
+        {
+          "include": "#backtick-identifiers"
         },
         {
           "include": "#numbers"
@@ -345,6 +362,10 @@
           "match": "(--|//).*$"
         },
         {
+          "name": "string.unquoted.uri.sql",
+          "match": "(?i)\\bfile://[^\\s;']*"
+        },
+        {
           "name": "comment.block.sql",
           "begin": "/\\*",
           "end": "\\*/"
@@ -458,6 +479,11 @@
     "stages": {
       "name": "variable.other.stage.sql",
       "match": "@(~|%[A-Za-z_\"][A-Za-z0-9_$.\"]*|[A-Za-z_\"][A-Za-z0-9_$./\"]*)?"
+    },
+    "backtick-identifiers": {
+      "name": "string.quoted.other.identifier.sql",
+      "begin": "`",
+      "end": "`"
     },
     "quoted-identifiers": {
       "name": "string.quoted.double.identifier.sql",

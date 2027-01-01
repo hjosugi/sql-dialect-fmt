@@ -119,7 +119,8 @@ fn line_ending_option_controls_printed_newlines() {
 #[test]
 fn format_off_on_directives_preserve_disabled_regions() {
     let src = "select a\n-- sql-dialect-fmt: off\nselect    a,b from t\n-- sql-dialect-fmt: on\nselect c from u";
-    let expected = "SELECT a;\n-- sql-dialect-fmt: off\nselect    a,b from t\n-- sql-dialect-fmt: on\nSELECT c\nFROM u;\n";
+    // No `;` is added before the disabled region: the statement may continue into it.
+    let expected = "SELECT a\n-- sql-dialect-fmt: off\nselect    a,b from t\n-- sql-dialect-fmt: on\nSELECT c\nFROM u;\n";
     let out = fmt(src);
     assert_eq!(out, expected);
     assert_eq!(fmt(&out), out);
@@ -351,7 +352,8 @@ fn comment_before_synthesized_closing_paren_does_not_force_verbatim() {
     insta::assert_snapshot!(fmt("select f(\n a\n -- why\n) from t"), @"
     SELECT
         f(
-            a -- why
+            a
+            -- why
         )
     FROM t;
     ");
@@ -438,9 +440,7 @@ fn long_window_specs_wrap_inside_over() {
     );
     insta::assert_snapshot!(out, @"
     SELECT
-        sum(
-            amount
-        ) OVER (
+        sum(amount) OVER (
             PARTITION BY customer_id, account_id
             ORDER BY created_at DESC, event_id
         ) AS running_total
@@ -889,13 +889,11 @@ fn invalid_javascript_routine_body_stays_verbatim() {
 
 #[test]
 #[cfg(feature = "embedded-javascript")]
-fn invalid_javascript_routine_with_trailing_whitespace_preserves_the_entire_input() {
+fn invalid_javascript_routine_keeps_the_trailing_whitespace_of_its_body() {
     let src = "create function f() returns string language javascript as $$\nif ( \n   \n$$";
-    let out = fmt(src);
-
     assert_eq!(
-        out, src,
-        "an unparseable embedded body must not bypass the trailing-whitespace safety fallback"
+        fmt(src),
+        "CREATE FUNCTION f () RETURNS string LANGUAGE JAVASCRIPT AS $$\nif ( \n   \n$$;\n"
     );
 }
 
@@ -906,7 +904,7 @@ fn python_routine_body_is_formatted_when_supported() {
     let py_out = fmt(py);
     assert_eq!(
         py_out,
-        "CREATE PROCEDURE py_p () RETURNS string LANGUAGE PYTHON RUNTIME_VERSION = '3.12' PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main' AS $$\ndef main(session):\n    return \"ok\"\n$$;\n"
+        "CREATE PROCEDURE py_p ()\nRETURNS string\nLANGUAGE PYTHON\nRUNTIME_VERSION = '3.12'\nPACKAGES = ('snowflake-snowpark-python')\nHANDLER = 'main'\nAS $$\ndef main(session):\n    return \"ok\"\n$$;\n"
     );
     assert_eq!(fmt(&py_out), py_out);
 }
@@ -936,7 +934,7 @@ fn java_and_scala_routine_bodies_are_formatted_when_supported() {
     let java_table_out = fmt(java_table);
     assert_eq!(
         java_table_out,
-        "CREATE OR REPLACE PROCEDURE java_tabular () RETURNS TABLE (id number, name string) LANGUAGE JAVA RUNTIME_VERSION = '17' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'Proc.run' TARGET_PATH = '@stage/proc.jar' AS $$\nclass Proc {\n    public static com.snowflake.snowpark_java.DataFrame run(com.snowflake.snowpark_java.Session session) {\n        return session.table(\"T\");\n    }\n}\n$$;\n"
+        "CREATE OR REPLACE PROCEDURE java_tabular ()\nRETURNS TABLE (id number, name string)\nLANGUAGE JAVA\nRUNTIME_VERSION = '17'\nPACKAGES = ('com.snowflake:snowpark:latest')\nHANDLER = 'Proc.run'\nTARGET_PATH = '@stage/proc.jar'\nAS $$\nclass Proc {\n    public static com.snowflake.snowpark_java.DataFrame run(com.snowflake.snowpark_java.Session session) {\n        return session.table(\"T\");\n    }\n}\n$$;\n"
     );
     assert_eq!(fmt(&java_table_out), java_table_out);
 
@@ -944,7 +942,7 @@ fn java_and_scala_routine_bodies_are_formatted_when_supported() {
     let scala_out = fmt(scala);
     assert_eq!(
         scala_out,
-        "CREATE PROCEDURE scala_p () RETURNS string LANGUAGE SCALA RUNTIME_VERSION = '2.12' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'Main.run' AS $$\nclass Main {\n    def run(session: com.snowflake.snowpark.Session): String = \"ok\"\n}\n$$;\n"
+        "CREATE PROCEDURE scala_p ()\nRETURNS string\nLANGUAGE SCALA\nRUNTIME_VERSION = '2.12'\nPACKAGES = ('com.snowflake:snowpark:latest')\nHANDLER = 'Main.run'\nAS $$\nclass Main {\n    def run(session: com.snowflake.snowpark.Session): String = \"ok\"\n}\n$$;\n"
     );
     assert_eq!(fmt(&scala_out), scala_out);
 }
@@ -1059,7 +1057,7 @@ fn session_set_and_execute_immediate_format_inline() {
     );
     assert_eq!(
         fmt("execute immediate $$select a,b from t$$ using (x)"),
-        "EXECUTE IMMEDIATE $$\nSELECT a, b\nFROM t;\n$$ USING (x);\n"
+        "EXECUTE IMMEDIATE $$\nSELECT a, b\nFROM t\n$$ USING (x);\n"
     );
 }
 
@@ -1406,9 +1404,13 @@ fn lexically_invalid_input_is_verbatim() {
 }
 
 #[test]
-fn multiline_tokens_with_line_trailing_space_are_verbatim() {
-    let sql = "$$ \n$$ ";
-    assert_eq!(fmt(sql), sql);
+fn spaces_at_line_ends_inside_a_value_are_part_of_it() {
+    assert_eq!(fmt("$$ \n$$ "), "$$ \n$$;\n");
+    // One such value does not leave the rest of the file unformatted.
+    let sql = "select   'a   \nb\t\n' as s from t;   \nselect 2";
+    let out = fmt(sql);
+    assert_eq!(out, "SELECT 'a   \nb\t\n' AS s\nFROM t;\nSELECT 2;\n");
+    assert_eq!(fmt(&out), out);
 }
 
 #[test]
@@ -1433,14 +1435,23 @@ fn quoted_control_whitespace_is_never_trimmed_from_a_token() {
 }
 
 #[test]
-fn token_boundary_change_falls_back_to_the_clean_source() {
+fn a_comment_beside_a_minus_does_not_swallow_it() {
     // 60-second formatter fuzz regression. Moving a line comment beside a standalone minus could
-    // form a new `--` comment and swallow that meaningful token. The formatter's output
-    // postcondition must reject any candidate whose significant token kinds changed.
+    // form a new `--` comment and swallow that meaningful token.
     let sql = "-z%-\n---]\n--\u{2}----:\r--\nKjz%-\n---]\n:\r--\n--%\ngj";
     let options = adaptive_options();
     assert!(parse(sql).errors().is_empty());
-    assert_eq!(format(sql, &options), sql);
+    let once = format(sql, &options);
+    let meaningful = |text: &str| {
+        tokenize(text)
+            .tokens
+            .into_iter()
+            .filter(|token| !token.kind.is_trivia() && token.kind != SyntaxKind::SEMICOLON)
+            .map(|token| (token.kind, token.text.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(meaningful(&once), meaningful(sql));
+    assert_eq!(format(&once, &options), once);
 }
 
 #[test]
@@ -1460,7 +1471,7 @@ fn adjacent_line_comment_is_separated_on_the_first_pass() {
     let sql = "+\n--\u{2}\n:K";
     let options = adaptive_options().with_dialect(Dialect::Databricks);
     let once = format(sql, &options);
-    assert_eq!(once, "+ --\u{2}\n:K;\n");
+    assert_eq!(once, "+\n--\u{2}\n:K;\n");
     assert_eq!(format(&once, &options), once);
 }
 
@@ -1482,9 +1493,11 @@ fn statement_end_comments_format_idempotently() {
 
 #[test]
 fn line_comment_before_structured_child_formats_idempotently() {
-    let once = fmt("'abc' //* b */$$\n(a)$$ $$$$$$ ");
-    assert_eq!(once, "'abc' //* b */$$\n(a);\n$$ $$;\n$$$$;\n");
+    let once = fmt("'abc'; //* b */$$\n(a); $$ $$; $$$$");
     assert_eq!(fmt(&once), once);
+    // Without the separators nothing may be invented: the source stays as written.
+    let unseparated = "'abc' //* b */$$\n(a)$$ $$$$$$ ";
+    assert_eq!(fmt(unseparated), unseparated);
 }
 
 #[test]
@@ -1929,7 +1942,7 @@ fn jinja_expression_placeholders_format_as_atoms() {
     let bq = FormatOptions::default().with_dialect(Dialect::BigQuery);
     assert_eq!(
         format("select {{ col }} from {{ ref('t') }}", &bq),
-        "SELECT\n  {{ col }}\nFROM {{ ref('t') }};\n"
+        "SELECT\n  {{ col }}\nFROM {{ ref('t') }}\n"
     );
 }
 
@@ -1973,6 +1986,158 @@ fn jinja_control_tags_are_statement_boundaries() {
     use sql_dialect_fmt_formatter::FormatOptions;
     let options = FormatOptions::default().with_dialect(Dialect::PostgreSql);
     let once = format("{% if x %}\nselect a from t\n{% endif %}", &options);
-    assert_eq!(once, "{% if x %}\nSELECT\n  a\nFROM t;\n{% endif %}\n");
+    // A template is left unterminated: a dbt model ending in `;` no longer runs.
+    assert_eq!(once, "{% if x %}\nSELECT\n  a\nFROM t\n{% endif %}\n");
     assert_eq!(format(&once, &options), once);
+}
+
+#[test]
+fn empty_lines_inside_a_statement_stay() {
+    let source = "with a as (\n\n  select 1\n\n-- next\n), b as (select 2)\n\nselect\n\n  x,\n\n\n  y,\n  -- money\n  z\nfrom b\n\nwhere x = 1\n\nand y = 2 and z = 3\n\nunion all\n\nselect f(\n\n  a,\n\n  b\n  -- , c\n\n);\n";
+    let formatted = fmt(source);
+    assert_eq!(
+        formatted,
+        "WITH a AS (\n    SELECT 1\n\n    -- next\n),\nb AS (SELECT 2)\n\nSELECT\n    x,\n\n    y,\n    -- money\n    z\nFROM b\n\nWHERE x = 1\n\n    AND y = 2\n    AND z = 3\n\nUNION ALL\n\nSELECT\n    f(\n        a,\n\n        b\n        -- , c\n    );\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
+fn a_block_comment_moves_as_a_whole() {
+    let formatted = fmt("select a from (\n/* one\n   two */\nselect 1 as a) t;");
+    assert_eq!(
+        formatted,
+        "SELECT a\nFROM (\n    /* one\n       two */\n    SELECT\n        1 AS a\n) t;\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
+fn a_comment_above_a_closing_bracket_stays_inside_it() {
+    for (source, expected) in [
+        (
+            "set (a, b) = (1, 'x'\n-- last\n);",
+            "SET (a, b) = (1, 'x'\n    -- last\n);\n",
+        ),
+        (
+            "select sum(a) over (order by d\n-- last\n) from t;",
+            "SELECT\n    sum(a) OVER (\n        ORDER BY d\n        -- last\n    )\nFROM t;\n",
+        ),
+        (
+            "select f(a\n-- last\n);",
+            "SELECT\n    f(\n        a\n        -- last\n    );\n",
+        ),
+        (
+            "copy into t from @s file_format = (type = csv skip_header = 1\n\n-- one\n-- two\n);",
+            "COPY INTO t\nFROM @s\nFILE_FORMAT = (\n    TYPE = csv\n    SKIP_HEADER = 1\n\n    -- one\n    -- two\n);\n",
+        ),
+    ] {
+        let formatted = fmt(source);
+        assert_eq!(formatted, expected);
+        assert_eq!(fmt(&formatted), formatted);
+    }
+}
+
+#[test]
+fn a_blank_line_in_a_block_does_not_depend_on_the_written_semicolon() {
+    let formatted =
+        fmt("begin\n  if (a) then\n    select 1\n\n  else\n    select 2\n\n  end if;\nend;\n");
+    assert_eq!(
+        formatted,
+        "BEGIN\n    IF (a) THEN\n        SELECT 1;\n    ELSE\n        SELECT 2;\n    END IF;\nEND;\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
+fn a_fmt_comment_beside_code_is_never_moved_onto_its_own_line() {
+    let source = "select f( -- fmt: off\n  'a') from t;\n";
+    assert_eq!(fmt(source), source);
+    // After the `;` it stays where it is, and the statement is formatted.
+    assert_eq!(fmt("select 1; -- fmt: off\n"), "SELECT 1; -- fmt: off\n");
+}
+
+#[test]
+fn comments_between_a_trailing_comma_and_a_bracket_stay_in_order() {
+    let formatted = fmt("select f(a, b,\n-- one\n /* two */ );");
+    assert_eq!(
+        formatted,
+        "SELECT\n    f(\n        a,\n        b,\n        -- one\n        /* two */\n    );\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
+fn an_anonymous_procedure_is_reported_as_left_as_written() {
+    let source =
+        "with p as procedure() returns int language sql as $$ begin return 1; end $$ call p();\n";
+    let options = sql_dialect_fmt_formatter::FormatOptions::default();
+    let (result, kept) =
+        sql_dialect_fmt_formatter::format_reporting(source, &options, Default::default());
+    assert_eq!(result.formatted, source);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].reason.contains("AS PROCEDURE"));
+}
+
+#[test]
+fn fmt_off_inside_a_statement_keeps_that_statement_only() {
+    let kept = "with a as (\n-- fmt: off\n  select   1,2\n-- fmt: on\n) select * from a;\n";
+    let source = format!("select   1;\n{kept}select   3;\n");
+    let formatted = fmt(&source);
+    assert_eq!(formatted, format!("SELECT 1;\n{kept}SELECT 3;\n"));
+    assert_eq!(fmt(&formatted), formatted);
+    // Two statements on a line around the protected one.
+    let source = "select 1; select a,\n-- fmt: off\n   b\n-- fmt: on\n; select   2;\n";
+    let formatted = fmt(source);
+    assert_eq!(
+        formatted,
+        "SELECT 1;\nselect a,\n-- fmt: off\n   b\n-- fmt: on\n;\nSELECT 2;\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
+fn comma_separated_tables_that_do_not_fit_take_a_line_each() {
+    assert_eq!(fmt("select a from t, u"), "SELECT a\nFROM t, u;\n");
+    let long = "select a from analytics.raw.orders_partitioned_table as o, analytics.raw.customers as c join analytics.raw.regions as r on c.r = r.id, lateral flatten(input => o.items) as i";
+    let out = fmt(long);
+    assert_eq!(
+        out,
+        "SELECT a\nFROM\n    analytics.raw.orders_partitioned_table AS o,\n    analytics.raw.customers AS c\n    JOIN analytics.raw.regions AS r ON c.r = r.id,\n    LATERAL FLATTEN(INPUT => o.items) AS i;\n"
+    );
+    assert_eq!(fmt(&out), out, "not idempotent");
+}
+
+#[test]
+fn routine_clauses_written_on_their_own_lines_stay_there() {
+    let written = "create function f(x int)\nreturns int\nlanguage sql\nas 'x';";
+    let out = fmt(written);
+    assert!(
+        out.ends_with(")\nRETURNS int\nLANGUAGE SQL\nAS 'x';\n"),
+        "{out}"
+    );
+    assert_eq!(fmt(&out), out, "not idempotent");
+    let joined = fmt("create function f(x int) returns int language sql as 'x';");
+    assert!(
+        joined.ends_with(") RETURNS int LANGUAGE SQL AS 'x';\n"),
+        "{joined}"
+    );
+}
+
+#[test]
+fn a_mistake_is_reported_once_for_its_statement() {
+    use sql_dialect_fmt_formatter::{first_error_per_statement, Dialect};
+    let source = "select a from t where (b & 4) = 0\n and c;\nselect count(*) as 件数 from t;\n";
+    let parse = parse(source);
+    let errors = first_error_per_statement(source, Dialect::Snowflake, parse.errors(), |error| {
+        error.offset
+    });
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "expected ')'",
+            "a name with letters other than A-Z goes in double quotes"
+        ]
+    );
 }

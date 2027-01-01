@@ -280,7 +280,7 @@ fn did_open_publishes_lint_diagnostics_and_formatting_edits_the_document() {
         .find(|diagnostic| diagnostic["code"] == "SDF001")
         .expect("SELECT * lint diagnostic with code");
     assert_eq!(wildcard["source"], "sql-dialect-fmt");
-    assert_eq!(wildcard["severity"], 2); // warning
+    assert_eq!(wildcard["severity"], 3); // information
     assert!(wildcard["message"]
         .as_str()
         .expect("message")
@@ -448,7 +448,7 @@ fn hover_document_symbols_and_semantic_tokens_answer_over_stdio() {
     assert_eq!(symbols.as_array().map(Vec::len), Some(2));
     assert_eq!(symbols[0]["name"], "CREATE TABLE db.t");
     assert_eq!(symbols[0]["kind"], 23); // Struct
-    assert_eq!(symbols[1]["name"], "SELECT");
+    assert_eq!(symbols[1]["name"], "SELECT FROM db.t");
     assert_eq!(symbols[1]["kind"], 12); // Function
 
     // Full semantic tokens: the first token is the CREATE keyword with the defaultLibrary
@@ -678,5 +678,126 @@ fn explicit_indent_width_wins_when_editor_indentation_is_disabled() {
     );
     assert_eq!(edits[0]["newText"], "SELECT\n      a,\n      b\nFROM t;\n");
 
+    server.shutdown();
+}
+
+#[test]
+fn the_project_file_beats_the_tab_size_and_a_broken_one_is_reported() {
+    let project = std::env::temp_dir().join(format!("sql-dialect-fmt-lsp-{}", std::process::id()));
+    std::fs::create_dir_all(&project).unwrap();
+    let config = project.join("sql-dialect-fmt.toml");
+    std::fs::write(&config, "indent_width = 3\n").unwrap();
+    let uri = file_uri(&project.join("a.sql"));
+    let (mut server, _) = Server::start(json!({}), json!({}));
+    did_open(&mut server, &uri, 1, "select a from t");
+    server.notification("textDocument/publishDiagnostics");
+    let params = json!({
+        "textDocument": { "uri": uri },
+        "options": { "tabSize": 8, "insertSpaces": true },
+    });
+
+    let edits = server.request("textDocument/formatting", params.clone());
+    assert_eq!(edits[0]["newText"], "SELECT\n   a\nFROM t;\n");
+
+    std::fs::write(&config, "indnt_width = 3\n").unwrap();
+    assert_eq!(
+        server.request("textDocument/formatting", params),
+        json!([]),
+        "a broken file must not turn into a reformat with the defaults"
+    );
+    let warning = server.notification("window/showMessage");
+    let message = warning["message"].as_str().unwrap_or_default();
+    assert!(message.contains("indnt_width"), "{warning}");
+
+    server.shutdown();
+    std::fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
+fn a_file_the_project_excludes_is_never_formatted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("sql-dialect-fmt.toml"),
+        "exclude = [\"vendor/**\", \"legacy\"]\n",
+    )
+    .expect("write config");
+    let (mut server, _) = Server::start(json!({}), json!({}));
+
+    for (name, formatted) in [
+        ("vendor/third_party.sql", false),
+        ("legacy/deep/users.sql", false),
+        ("models/users.sql", true),
+    ] {
+        let uri = file_uri(&dir.path().join(name));
+        did_open(&mut server, &uri, 1, "select a from t\n");
+        server.notification("textDocument/publishDiagnostics");
+        let document = json!({ "uri": uri });
+        let options = json!({ "tabSize": 4, "insertSpaces": true });
+        let whole = json!({ "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 15 } });
+        for (method, params) in [
+            (
+                "textDocument/formatting",
+                json!({ "textDocument": document, "options": options }),
+            ),
+            (
+                "textDocument/rangeFormatting",
+                json!({ "textDocument": document, "options": options, "range": whole }),
+            ),
+        ] {
+            let edits = server.request(method, params);
+            let changed = edits.as_array().is_some_and(|edits| !edits.is_empty());
+            assert_eq!(changed, formatted, "{method} {name}: {edits}");
+        }
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn messages_between_shutdown_and_exit_do_not_fail_the_server() {
+    let (mut server, _) = Server::start(json!({}), json!({}));
+    assert_eq!(server.request("shutdown", Value::Null), Value::Null);
+    // Clients cancel whatever is still in flight while they tear down.
+    server.notify("$/cancelRequest", json!({ "id": 1 }));
+    let error = server.request_err("textDocument/hover", json!({}));
+    assert_eq!(error["code"], -32600, "{error}");
+    server.notify("exit", json!(null));
+    let status = server.child.wait().expect("server exit");
+    assert!(status.success(), "server exited with {status}");
+}
+
+#[test]
+fn completion_offers_the_files_names_in_the_typed_case_and_the_outline_lists_ctes() {
+    let (mut server, _) = Server::start(json!({}), json!({}));
+    did_open(
+        &mut server,
+        TEST_URI,
+        1,
+        "with recent as (select amount from orders)\nsel",
+    );
+    server.notification("textDocument/publishDiagnostics");
+    let items = server.request(
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": TEST_URI }, "position": { "line": 1, "character": 3 } }),
+    );
+    let labels: Vec<&str> = items
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"amount") && labels.contains(&"orders"),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"select") && !labels.contains(&"SELECT"));
+    assert!(!labels.contains(&"sel"), "the word being typed");
+
+    let symbols = server.request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": TEST_URI } }),
+    );
+    assert_eq!(symbols[0]["children"][0]["name"], "recent");
     server.shutdown();
 }

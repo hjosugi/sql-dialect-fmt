@@ -347,6 +347,17 @@ pub(super) fn merge_stmt(p: &mut Parser) {
     m.complete(p, MERGE_STMT);
 }
 
+/// `ALL BY NAME`: match source and target columns by name.
+fn all_by_name(p: &mut Parser) {
+    p.bump(ALL_KW);
+    p.expect(BY_KW);
+    if p.nth_contextual(0, ContextualKeyword::Name) {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+    } else {
+        p.error("expected NAME after ALL BY");
+    }
+}
+
 fn merge_when(p: &mut Parser) {
     let m = p.start();
     p.bump(WHEN_KW);
@@ -371,7 +382,11 @@ fn merge_when(p: &mut Parser) {
     p.expect(THEN_KW);
     if p.at(UPDATE_KW) {
         p.bump(UPDATE_KW);
-        set_clause(p);
+        if p.at(ALL_KW) {
+            all_by_name(p);
+        } else {
+            set_clause(p);
+        }
     } else if p.at(DELETE_KW) {
         p.bump(DELETE_KW);
     } else if p.at(INSERT_KW) {
@@ -379,6 +394,8 @@ fn merge_when(p: &mut Parser) {
         // Databricks `INSERT *` — insert all source columns.
         if p.dialect().supports_delta_commands() && p.at(STAR) {
             p.bump(STAR);
+        } else if p.at(ALL_KW) {
+            all_by_name(p);
         } else {
             if p.at(L_PAREN) {
                 super::column_list(p);

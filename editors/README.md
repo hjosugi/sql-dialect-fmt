@@ -4,46 +4,32 @@
 
 # Snowflake SQL
 
-Focused Snowflake SQL syntax highlighting **and formatting** for Visual Studio Code, backed by the
-same engine used by [sql-dialect-fmt](https://github.com/hjosugi/sql-dialect-fmt).
+Format SQL the same way your CI checks it: a formatter and syntax highlighting for Snowflake SQL
+(and 20 other dialects) that runs on your machine and follows your team's `sql-dialect-fmt.toml`.
 
 ![Snowflake SQL syntax highlighting](https://raw.githubusercontent.com/hjosugi/sql-dialect-fmt/main/editors/images/syntax-highlighting.png)
 
-## Features
+```sql
+-- Before
+select o.id, c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id where o.created_at >= current_date - 7 group by 1, 2;
 
-- Document and selection formatting (**Format Document** / **Format Selection**), with format-on-save
-- optional, opt-in language server integration — diagnostics, hover, completion, semantic
-  highlighting, outline, folding (see [Language server](#language-server-optional))
-- Snowflake SQL keywords and the built-in types from the official data-type reference, with
-  distinct scopes for control flow, constants, and Snowflake Scripting status variables
-- the 900 built-in functions from the official Snowflake function reference, plus generic
-  function-call highlighting for UDFs
-- `CREATE / ALTER / DROP` object names highlighted as entities
-- Snowflake Scripting and `$$ ... $$` routine bodies — `LANGUAGE SQL`, `EXECUTE IMMEDIATE`,
-  and `AS $$` bodies highlight as SQL instead of an opaque string
-- native JavaScript, Python, Java, and Scala highlighting inside
-  `LANGUAGE JAVASCRIPT / PYTHON / JAVA / SCALA ... $$ ... $$` routine bodies
-- line (`--`, `//`) and block (`/* ... */`) comments
-- strings, quoted identifiers, numeric literals, and operators
-- positional `$1`, session `$name`, bind `:name`, and `?` variables
-- `@stage`, `@~`, `@%table`, and namespaced stage references
-- `.sql`, `.snowsql`, and `.sfsql` file associations
+-- After
+SELECT
+  o.id,
+  c.name,
+  sum(o.total) AS total
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at >= current_date - 7
+GROUP BY 1, 2;
+```
 
-- **Language ID:** `snowflake-sql`
-- **Scope name:** `source.snowflake-sql`
-- **File types:** `.sql`, `.snowsql`, `.sfsql`
+## Set up
 
-## Formatting
-
-The extension registers a formatter for `snowflake-sql` documents, so **Format Document**,
-**Format Selection**, and `"editor.formatOnSave"` all work out of the box. Formatting runs entirely
-on your machine through a bundled WebAssembly build of the same formatter used by the CLI and LSP.
-Nothing is sent over the network.
-
-Formatting is mechanically **lossless and idempotent** — input that cannot be parsed is passed
-through unchanged, and `format(format(x)) == format(x)`.
-
-To make it the default formatter for these files, add to your settings:
+1. Install the extension and open a `.sql`, `.snowsql`, or `.sfsql` file.
+2. Run **Format Document** (`Shift+Alt+F`; `Ctrl+Shift+I` on Linux) or **Format Selection**, which
+   reformats the whole statements the selection touches.
+3. To format on every save, add this to your settings:
 
 ```json
 "[snowflake-sql]": {
@@ -52,59 +38,99 @@ To make it the default formatter for these files, add to your settings:
 }
 ```
 
-### Settings
+To format a whole project at once, use the
+[command line](https://github.com/hjosugi/sql-dialect-fmt#install): `sql-dialect-fmt --write .`
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| `sqlDialectFmt.dialect` | `snowflake` | SQL dialect (`snowflake` or `databricks`). |
-| `sqlDialectFmt.lineWidth` | `80` | Target line width before wrapping. |
-| `sqlDialectFmt.useEditorIndentation` | `true` | Use the active editor's `tabSize`. |
-| `sqlDialectFmt.indentWidth` | `2` | Spaces per indent level when editor indentation is disabled. |
-| `sqlDialectFmt.keywordCase` | `upper` | `upper`, `lower`, or `preserve` recognized SQL keywords. |
-| `sqlDialectFmt.selectItemLayout` | `vertical` | One SELECT item per line, or `auto` for width-aware layout. |
-| `sqlDialectFmt.commaStyle` | `trailing` | Use `trailing` or `leading` commas when lists wrap. |
-| `sqlDialectFmt.lineEnding` | `auto` | Preserve input line endings, or force `lf` / `crlf`. |
-| `sqlDialectFmt.lsp.enabled` | `false` | Opt in to the `sql-dialect-fmt-lsp` language server (see below). |
-| `sqlDialectFmt.lsp.path` | `""` | Path to `sql-dialect-fmt-lsp`; empty looks it up on `PATH`. |
+### Style shared with your team
 
-The keyword and type word lists are kept in lock-step with the formatter's own
-lexer/highlighter by tests in `sql-dialect-fmt-highlight` (`tests/textmate.rs`): every word the
-grammar scopes as a keyword or type must be classified the same way by
-`sql_dialect_fmt_highlight::classify`, so the grammar can't drift from the rest of the toolchain.
+Put a `sql-dialect-fmt.toml` at the top of the project:
+
+```toml
+indent_width = 4
+keyword_case = "lower"
+exclude = ["vendor/**"]
+```
+
+For files under it, that file decides the style, so the editor writes what the command line and CI
+expect. The extension's formatting settings are then ignored, except `dialect` when the file names
+none and `useEditorIndentation`. Files matching `exclude` are left alone.
+
+CI reads only the project file, not the editor's language mode or settings. If your SQL is not
+Snowflake, name its `dialect` there.
+
+## When something is not formatted
+
+Nothing is rewritten when the formatter cannot be sure of the meaning. The place is underlined and
+listed in **Problems** until it is fixed.
+
+- **A syntax error** leaves the whole file as it is. Fix it, or keep that statement as written:
+
+  ```sql
+  -- fmt: off
+  select   hand_aligned   from t;
+  -- fmt: on
+  ```
+
+  The two lines can also sit inside a statement. Where the statement cannot be split there, all of
+  it stays as written.
+
+- **A routine body or statement** the formatter cannot lay out is left as written; the rest of the
+  file is formatted.
+- **Not Snowflake?** Pick the language mode of the dialect (bottom right), or set `dialect` in the
+  project file or the settings.
+
+## What you get
+
+- formatting of documents and selections, offline, with the same engine as the CLI
+- highlighting of keywords, data types, the built-in Snowflake functions, object names, variables
+  (`$1`, `$name`, `:name`, `?`) and stage references (`@stage`, `@~`, `@%table`)
+- `$$ ... $$` routine bodies highlighted as SQL, JavaScript, Python, Java, or Scala
+- an optional [language server](#language-server-optional) for lint warnings, hover, completion and
+  outline
+
+## Settings
+
+Every name below starts with `sqlDialectFmt.`.
+
+| Setting | `sql-dialect-fmt.toml` key | Default | Description |
+| --- | --- | --- | --- |
+| `dialect` | `dialect` | empty | SQL dialect. Empty follows the file's language mode (`.sql` is Snowflake). |
+| `lineWidth` | `line_width` | `80` | Target line width before wrapping. |
+| `indentWidth` | `indent_width` | `2` | Spaces per indent level. |
+| `useEditorIndentation` | | `false` | Indent with the editor's `tabSize` instead, even under a project file. |
+| `keywordCase` | `keyword_case` | `upper` | `upper`, `lower`, or `preserve` SQL keywords. |
+| `selectItemLayout` | `select_item_layout` | `vertical` | One SELECT item per line, or `auto` to fit the width. |
+| `commaStyle` | `comma_style` | `trailing` | `trailing` or `leading` commas when lists wrap. |
+| `linesBetweenQueries` | `lines_between_queries` | unset | Exactly this many empty lines between statements. Unset keeps yours (at most one). |
+| `logicalOperatorNewline` | `logical_operator_newline` | `before` | `AND`/`OR` at the start or the end of a wrapped line. |
+| `functionCase` | `function_case` | `preserve` | Case of function names. |
+| `dataTypeCase` | `data_type_case` | `preserve` | Case of data types. |
+| `identifierCase` | `identifier_case` | `preserve` | Case of unquoted table and column names. |
+| `expressionWidth` | `expression_width` | unset | Wrap a bracketed list longer than this. |
+| `denseOperators` | `dense_operators` | `false` | No spaces around operators. |
+| `newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` on its own line. |
+| `useTabs` | `use_tabs` | `false` | Indent with tabs. |
+| `lineEnding` | `line_ending` | `auto` | Keep the file's line endings, or force `lf` / `crlf`. |
+| `lsp.enabled` | | `false` | Use the `sql-dialect-fmt-lsp` language server (below). |
+| `lsp.path` | | `""` | Path to `sql-dialect-fmt-lsp`; empty looks it up on `PATH`. |
+| `lint` | | `{}` | Which warnings the language server shows: `enabled`, `deleteWithoutWhere`, `updateWithoutWhere`, `commaJoin`, `selectWildcard`, `orderByOrdinal`, `largeInList`, `largeInListThreshold`, `unsupportedEmbeddedLanguage`. |
 
 ## Language server (optional)
 
-Everything above works out of the box with no external binary. For the features beyond
-formatting — lint diagnostics, hover documentation, completion, semantic highlighting, document
-symbols (outline), folding ranges, and on-type formatting — the extension can also drive the
-[`sql-dialect-fmt-lsp`](https://crates.io/crates/sql-dialect-fmt-lsp) language server. This is
-opt-in and off by default:
+Formatting and highlighting need nothing else. For lint warnings, hover documentation, completion,
+semantic highlighting, the outline, folding, and on-type formatting, the extension can also run the
+[`sql-dialect-fmt-lsp`](https://crates.io/crates/sql-dialect-fmt-lsp) language server:
 
-1. Install the server: `cargo install sql-dialect-fmt-lsp`.
-2. Set `"sqlDialectFmt.lsp.enabled": true`. If the binary is not on `PATH`, point
+1. Install it with [Rust](https://rustup.rs): `cargo install sql-dialect-fmt-lsp`.
+2. Set `"sqlDialectFmt.lsp.enabled": true`. If the program is not on `PATH`, point
    `sqlDialectFmt.lsp.path` at it.
 
-While the server is running it also serves **Format Document** / **Format Selection** / format on
-save (layering the nearest `sql-dialect-fmt.toml` under your editor settings), and the built-in
-WebAssembly formatter is unregistered so the two never compete. If the server is enabled but the
-binary is missing or fails to start, the extension logs the reason to the **sql-dialect-fmt**
-output channel and quietly keeps the bundled WebAssembly formatter — installing the binary is
-never required for the extension to work.
+While it runs it also formats, with the same rules as above; what it leaves as written is
+underlined and listed in **Problems**. If it is enabled but missing or fails to start, a warning
+says why and the built-in formatter is used. The `sqlDialectFmt.lint` setting turns individual
+warnings on or off.
 
-The `sqlDialectFmt.*` settings are forwarded to the server, which additionally honors the
-`sqlDialectFmt.lint.*` toggles for individual diagnostics. Like the bundled formatter, the server
-is a local process speaking LSP over stdio; it never touches the network.
-
-## Use
-
-1. Install the extension.
-2. Open a `.sql`, `.snowsql`, or `.sfsql` file.
-3. If needed, choose **Change Language Mode** and select **Snowflake SQL**.
-4. Run **Format Document** (`Shift+Alt+F`) or **Format Selection**.
-
-This extension contributes syntax highlighting, language metadata, and a local formatter. It does
-not execute SQL against Snowflake or connect to any account. For CLI formatting and other
-integrations, see the [main project README](https://github.com/hjosugi/sql-dialect-fmt#readme).
+This extension does not execute SQL or connect to any account.
 
 ## Privacy
 
@@ -115,18 +141,9 @@ local formatter, and — only if you opt in — a client for the local `sql-dial
 which also runs entirely on your machine. See the
 [privacy policy](https://github.com/hjosugi/sql-dialect-fmt/blob/main/docs/PRIVACY.md).
 
-## Other editors
-
-This directory also carries integrations for other editors, all driven by the same
-`sql-dialect-fmt-lsp` language server (`cargo install sql-dialect-fmt-lsp`):
-
-- [`nvim/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/nvim) — a small Neovim plugin: `snowflake-sql` filetype, LSP setup, and
-  conform.nvim/null-ls recipes for CLI-based formatting.
-- [`zed/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/zed) — a paused Zed integration that still depends on the retained Tree-sitter sources.
-- [`helix/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/helix) — a documented `languages.toml` snippet for Helix (no plugin system).
-
 ## Support and source
 
 - [Report an issue](https://github.com/hjosugi/sql-dialect-fmt/issues)
-- [Source code](https://github.com/hjosugi/sql-dialect-fmt)
+- [Source code](https://github.com/hjosugi/sql-dialect-fmt), with setups for
+  [Neovim, Helix and Zed](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors)
 - License: [0BSD](LICENSE.md)
