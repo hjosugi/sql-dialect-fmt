@@ -419,7 +419,7 @@ impl Lowerer {
 
     /// In leading-comma style, the comments on their own lines above an item go above its comma
     /// too, not between the two.
-    fn take_comments_above(&mut self, node: &SyntaxNode) -> Option<Doc> {
+    pub(super) fn take_comments_above(&mut self, node: &SyntaxNode) -> Option<Doc> {
         if self.ctx.comma_style != CommaStyle::Leading {
             return None;
         }
@@ -590,10 +590,10 @@ pub(super) fn item_sep(comma_style: CommaStyle) -> Doc {
 
 /// A list item, with the comments to write above it and its comma.
 pub(super) struct ListItem {
-    above: Option<Doc>,
+    pub(super) above: Option<Doc>,
     /// The source had an empty line between this item and the one before.
-    gap: bool,
-    doc: Doc,
+    pub(super) gap: bool,
+    pub(super) doc: Doc,
 }
 
 impl ListItem {

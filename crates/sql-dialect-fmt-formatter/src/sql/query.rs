@@ -1,7 +1,7 @@
 //! Query-expression lowering: the `SELECT` pipeline and the query expressions that nest it —
 //! subqueries, set operations, `WITH` queries, `MATCH_RECOGNIZE`, and flow pipelines.
 
-use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode};
+use sql_dialect_fmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 use SyntaxKind::*;
 
 use crate::doc::{
@@ -9,8 +9,9 @@ use crate::doc::{
 };
 use crate::{CommaStyle, SelectItemLayout};
 
-use super::expr::{hard_item_sep, has_trailing_comma, item_sep, join_items};
-use super::Lowerer;
+use super::expr::{hard_item_sep, has_trailing_comma, item_sep, join_items, ListItem};
+use super::scripting::first_code_token;
+use super::{blank_line_before, Lowerer};
 
 impl Lowerer {
     /// Lower a `SELECT_STMT`: a `SELECT <list>` header group followed by one clause per line.
@@ -85,9 +86,15 @@ impl Lowerer {
         }
     }
 
-    /// `FROM` with each `JOIN` on its own line (aligned under `FROM`); comma-separated tables stay
-    /// inline. Layout only — the token stream is untouched.
+    /// `FROM` with each `JOIN` on its own line (aligned under `FROM`). Layout only — the token
+    /// stream is untouched.
     fn lower_from(&mut self, node: &SyntaxNode) -> Doc {
+        if node
+            .children_with_tokens()
+            .any(|child| child.kind() == COMMA)
+        {
+            return self.lower_from_list(node);
+        }
         let mut parts = Vec::new();
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
@@ -104,6 +111,77 @@ impl Lowerer {
             }
         }
         concat(parts)
+    }
+
+    /// `FROM a, b`: on one line while it fits, else one table to a line.
+    fn lower_from_list(&mut self, node: &SyntaxNode) -> Doc {
+        let mut head = Vec::new();
+        let mut items = Vec::new();
+        // What stands between two commas: a table, with its alias and joins.
+        let mut item: Option<(Option<Doc>, bool, Vec<Doc>)> = None;
+        for child in node.children_with_tokens() {
+            if child.kind().is_trivia() {
+                continue;
+            }
+            if head.is_empty() {
+                if let Some(token) = child.as_token() {
+                    head.push(self.token(token));
+                    continue;
+                }
+            }
+            if child.kind() == COMMA {
+                if let Some((above, gap, parts)) = item.take() {
+                    items.push(ListItem {
+                        above,
+                        gap,
+                        doc: concat(parts),
+                    });
+                }
+                continue;
+            }
+            if item.is_none() {
+                self.reset();
+                self.after_block_comment = false;
+                let first = match &child {
+                    SyntaxElement::Node(node) => first_code_token(node),
+                    SyntaxElement::Token(token) => Some(token.clone()),
+                };
+                let gap = first.is_some_and(|token| blank_line_before(&token));
+                let above = child
+                    .as_node()
+                    .and_then(|node| self.take_comments_above(node));
+                item = Some((above, gap, Vec::new()));
+            }
+            let Some((_, _, parts)) = &mut item else {
+                continue;
+            };
+            match child {
+                SyntaxElement::Token(token) => parts.push(self.token(&token)),
+                SyntaxElement::Node(node) => {
+                    if matches!(node.kind(), JOIN | LATERAL_VIEW) {
+                        parts.push(hard_line());
+                        self.reset();
+                    }
+                    parts.push(self.lower_node(&node));
+                }
+            }
+        }
+        if let Some((above, gap, parts)) = item {
+            items.push(ListItem {
+                above,
+                gap,
+                doc: concat(parts),
+            });
+        }
+        let body = join_items(
+            items,
+            self.ctx.comma_style == CommaStyle::Leading,
+            item_sep(self.ctx.comma_style),
+        );
+        group(concat(vec![
+            concat(head),
+            indent(concat(vec![line(), body])),
+        ]))
     }
 
     /// A `KEYWORD item, item` clause (`ORDER BY`, `GROUP BY`) whose items wrap one-per-line when

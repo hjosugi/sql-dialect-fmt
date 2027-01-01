@@ -217,7 +217,7 @@ impl Lowerer {
     }
 }
 
-fn first_code_token(node: &SyntaxNode) -> Option<SyntaxToken> {
+pub(super) fn first_code_token(node: &SyntaxNode) -> Option<SyntaxToken> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .find(|token| !token.kind().is_trivia())

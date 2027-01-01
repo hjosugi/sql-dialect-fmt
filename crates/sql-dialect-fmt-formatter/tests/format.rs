@@ -2095,3 +2095,15 @@ fn fmt_off_inside_a_statement_keeps_that_statement_only() {
     );
     assert_eq!(fmt(&formatted), formatted);
 }
+
+#[test]
+fn comma_separated_tables_that_do_not_fit_take_a_line_each() {
+    assert_eq!(fmt("select a from t, u"), "SELECT a\nFROM t, u;\n");
+    let long = "select a from analytics.raw.orders_partitioned_table as o, analytics.raw.customers as c join analytics.raw.regions as r on c.r = r.id, lateral flatten(input => o.items) as i";
+    let out = fmt(long);
+    assert_eq!(
+        out,
+        "SELECT a\nFROM\n    analytics.raw.orders_partitioned_table AS o,\n    analytics.raw.customers AS c\n    JOIN analytics.raw.regions AS r ON c.r = r.id,\n    LATERAL FLATTEN(INPUT => o.items) AS i;\n"
+    );
+    assert_eq!(fmt(&out), out, "not idempotent");
+}
