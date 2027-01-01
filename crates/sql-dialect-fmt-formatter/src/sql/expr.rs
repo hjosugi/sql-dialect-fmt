@@ -549,7 +549,8 @@ pub(super) fn join_items(items: Vec<ListItem>, align: bool, separator: Doc) -> D
         if index == 0 && align {
             parts.push(if_group_breaks(text("  "), empty()));
         }
-        parts.push(item.doc);
+        // An aligned item starts further right than the list: so do the lines inside it.
+        parts.push(if align { indent(item.doc) } else { item.doc });
     }
     concat(parts)
 }

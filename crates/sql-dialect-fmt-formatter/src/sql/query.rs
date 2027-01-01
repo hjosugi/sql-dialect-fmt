@@ -132,7 +132,11 @@ impl Lowerer {
         }
         let body = indent(concat(vec![
             line(),
-            join_items(items, false, item_sep(self.ctx.comma_style)),
+            join_items(
+                items,
+                self.ctx.comma_style == CommaStyle::Leading,
+                item_sep(self.ctx.comma_style),
+            ),
         ]));
         group(concat(vec![concat(head), body]))
     }
