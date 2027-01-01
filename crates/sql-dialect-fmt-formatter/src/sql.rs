@@ -465,46 +465,46 @@ impl Lowerer {
         }
     }
 
-    /// The `;` written after `stmt`, below any comments that stood between them.
+    /// The `;` written after `stmt`, with the comments that stood around the source's.
     fn terminator(&mut self, stmt: &SyntaxNode) -> Doc {
-        let held = stmt
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| !token.kind().is_trivia())
-            .last()
-            .map(|token| self.comments.take_before_semicolon(&token))
-            .unwrap_or_default();
-        let mut parts = Vec::new();
-        // A `--` comment still waiting for this line's end gets the line to itself.
-        let line_taken = held.is_empty() && self.line_comment_pending;
-        for comment in &held {
-            parts.push(hard_line());
-            parts.push(text(comment.text.clone()));
-        }
-        if !held.is_empty() {
-            parts.push(hard_line());
-        }
-        parts.push(text(";"));
-
         let Some(semicolon) = following(stmt)
             .filter_map(|element| element.into_token())
             .find(|token| !token.kind().is_trivia())
             .filter(|token| token.kind() == SEMICOLON)
         else {
-            return concat(parts);
+            return text(";");
         };
-        let after = self.comments.take_trailing(&semicolon);
-        let Some(ends_line) = after.last().map(|comment| comment.is_line) else {
-            return concat(parts);
-        };
-        let mut comments = vec![if line_taken { hard_line() } else { space() }];
-        for (index, comment) in after.into_iter().enumerate() {
-            if index > 0 {
-                comments.push(space());
+        let mut parts = Vec::new();
+        // A `--` comment still waiting for this line's end gets the line to itself.
+        let mut line_taken = self.line_comment_pending;
+        let mut own_line = false;
+        for comment in self.comments.take_before_semicolon(&semicolon) {
+            if comment.same_line && !comment.is_line {
+                parts.push(space());
+            } else {
+                parts.push(hard_line());
+                own_line = true;
+                line_taken = false;
             }
+            parts.push(text(comment.text));
+        }
+        if own_line {
+            parts.push(hard_line());
+        }
+        parts.push(text(";"));
+
+        let after = self.comments.take_trailing(&semicolon);
+        if after.is_empty() {
+            return concat(parts);
+        }
+        let ends_line = after.iter().any(|comment| comment.is_line);
+        let mut comments = Vec::new();
+        for comment in after {
+            comments.push(if line_taken { hard_line() } else { space() });
+            line_taken = comment.is_line;
             comments.push(text(comment.text));
         }
-        if line_taken || ends_line {
+        if ends_line || self.line_comment_pending {
             parts.push(comment_suffix(concat(comments)));
             parts.push(break_parent());
         } else {
@@ -517,20 +517,28 @@ impl Lowerer {
     /// the body, so they are indented with it.
     fn closing_comments(&mut self, closer: &SyntaxToken) -> Doc {
         let comments = self.comments.take_leading(closer);
-        // One written in front of the keyword on its line stays there.
-        if comments
-            .iter()
-            .any(|comment| comment.same_line || !comment.ends_line)
+        // One written after code, or in front of the keyword on its line, stays there.
+        if comments.first().is_some_and(|comment| comment.same_line)
+            || comments.last().is_some_and(|comment| !comment.ends_line)
         {
             self.comments.put_leading(closer, comments);
             return empty();
         }
         let mut parts = Vec::new();
-        for (index, comment) in comments.into_iter().enumerate() {
-            parts.push(hard_line());
-            if index == 0 && blank_line_before(closer) {
+        // Comments that shared a line still do, and empty lines between them stay.
+        let mut ended = true;
+        let mut blank = blank_line_before(closer);
+        for comment in comments {
+            if ended {
                 parts.push(hard_line());
+                if blank {
+                    parts.push(hard_line());
+                }
+            } else {
+                parts.push(space());
             }
+            ended = comment.ends_line;
+            blank = comment.blank_after;
             parts.push(text(comment.text));
         }
         indent(concat(parts))

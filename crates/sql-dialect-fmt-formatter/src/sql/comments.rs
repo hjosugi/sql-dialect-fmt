@@ -106,6 +106,20 @@ impl Comments {
                     newline_since = false;
                     continue;
                 }
+                // Written between a statement in a block and its `;`: the layout may not have a
+                // token there to hang it on, so it goes with the `;`.
+                if !newline_since && pending_leading.is_empty() {
+                    if let Some(next) = next_semicolon(&token) {
+                        let comments = if info.is_line {
+                            &mut comments.trailing
+                        } else {
+                            &mut comments.before_semicolon
+                        };
+                        comments.entry(offset(&next)).or_default().push(info);
+                        newline_since = false;
+                        continue;
+                    }
+                }
                 // A comment that ended the line of a `;` ends the line of the `;` written for it.
                 if let Some(semicolon) = semicolon {
                     comments.trailing.entry(semicolon).or_default().push(info);
@@ -113,10 +127,11 @@ impl Comments {
                     continue;
                 }
                 match last_significant {
-                    // Only one `--` comment can end a line. A second one (written after the comma
+                    // Only one `--` comment can end a line, and none may overtake one still waiting. A second one (written after the comma
                     // on the following line) leads the next token instead of being glued on.
                     Some(anchor)
                         if !newline_since
+                            && pending_leading.is_empty()
                             && !comments
                                 .trailing
                                 .get(&anchor)
@@ -139,20 +154,18 @@ impl Comments {
             }
             // Inside a block the `;` is synthesized too, so comments written after one are kept
             // for it, and comments on their own lines before it are written above it.
-            if kind == SEMICOLON {
-                if let Some(anchor) = last_significant {
-                    if !pending_leading.is_empty() {
-                        comments
-                            .before_semicolon
-                            .entry(anchor)
-                            .or_default()
-                            .append(&mut pending_leading);
-                    }
-                    semicolon = Some(offset(&token));
-                    previous = Some(SEMICOLON);
-                    newline_since = false;
-                    continue;
+            if kind == SEMICOLON && last_significant.is_some() {
+                if !pending_leading.is_empty() {
+                    comments
+                        .before_semicolon
+                        .entry(offset(&token))
+                        .or_default()
+                        .append(&mut pending_leading);
                 }
+                semicolon = Some(offset(&token));
+                previous = Some(SEMICOLON);
+                newline_since = false;
+                continue;
             }
             // Closing delimiters are often re-synthesized by structural list formatters. A comment
             // immediately before one would otherwise attach to a token that is never emitted and
@@ -256,6 +269,17 @@ impl Comments {
         last.and_then(|token| self.trailing.remove(&offset(&token)))
             .unwrap_or_default()
     }
+}
+
+/// The `;` that `comment` stands right in front of.
+fn next_semicolon(comment: &SyntaxToken) -> Option<SyntaxToken> {
+    let line = comment.kind() == COMMENT;
+    std::iter::successors(comment.next_token(), SyntaxToken::next_token)
+        .find(|token| {
+            !(matches!(token.kind(), WHITESPACE | NEWLINE)
+                || (!line && token.kind() == BLOCK_COMMENT))
+        })
+        .filter(|token| token.kind() == SEMICOLON)
 }
 
 /// Whether code follows `comment` on its source line.

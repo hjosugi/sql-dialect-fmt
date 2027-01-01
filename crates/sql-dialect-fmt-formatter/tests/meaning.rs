@@ -370,3 +370,17 @@ fn a_comment_after_a_semicolon_inside_a_block_stays_after_it() {
         "BEGIN\n  RETURN 1; -- a\n  -- c\nEND;\n"
     );
 }
+
+#[test]
+fn a_comment_before_a_semicolon_inside_a_block_stays_outside_brackets() {
+    assert_eq!(
+        stable("begin\n  insert into t values (a) /* c */ ;\nend;\n"),
+        "BEGIN\n  INSERT INTO t\n  VALUES (a) /* c */;\nEND;\n"
+    );
+    assert_eq!(
+        stable("begin\n  insert into t values (a) -- c\n;\nend;\n"),
+        "BEGIN\n  INSERT INTO t\n  VALUES (a); -- c\nEND;\n"
+    );
+    stable("begin\n  return 1\n  /* a */ /* b */ ;\nend;\n");
+    stable("begin\n  return 1 /* x */ -- a\n; /* y */ -- b\nend;\n");
+}
