@@ -342,12 +342,14 @@ impl Lowerer {
                                 self.ctx.comma_style,
                             ),
                         ]));
-                    } else {
-                        // A subquery or query expression: keep the parentheses, render inline.
+                    } else if self.reads_on_one_line(inner) {
                         self.reset();
                         let body = self.lower_node(inner);
                         self.resume_after(R_PAREN);
                         parts.push(concat(vec![open_sep, text("("), body, text(")")]));
+                    } else {
+                        // `open_sep` was taken above; the block computes the same one.
+                        parts.push(self.lower_query_block(Some(inner.clone())));
                     }
                     i += 2; // `(` and the inner node
                     if elems.get(i).map(|e| e.kind()) == Some(R_PAREN) {

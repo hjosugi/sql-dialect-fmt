@@ -193,12 +193,12 @@ fn set_stmt(p: &mut Parser) {
         super::name_ref(p);
     }
     p.expect(EQ);
-    if p.at(L_PAREN) {
-        // A tuple / subquery right-hand side.
+    if super::query::at_subquery(p) {
+        super::query::subquery(p);
+    } else if p.at(L_PAREN) {
+        // A tuple right-hand side.
         p.bump(L_PAREN);
-        if p.at(SELECT_KW) || p.at(WITH_KW) {
-            super::query_expr(p);
-        } else if !p.at(R_PAREN) {
+        if !p.at(R_PAREN) {
             super::expr_list(p);
         }
         p.expect(R_PAREN);

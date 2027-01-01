@@ -253,8 +253,51 @@ impl Lowerer {
     /// A parenthesized subquery `( query )`: inline when it fits, otherwise the body is indented on
     /// its own lines. A multi-clause inner `SELECT` carries hard lines, which force the break.
     pub(super) fn lower_subquery(&mut self, node: &SyntaxNode) -> Doc {
-        let open_sep = self.sep_before(L_PAREN);
         let inner = node.children().next();
+        // `LET x := (SELECT ...)` and friends stay on one line while short, like `IN (SELECT ...)`.
+        let in_statement_tail = node.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                SET_STMT | LET_STMT | ASSIGN_STMT | RETURN_STMT | SCRIPT_STMT | DECLARE_ITEM
+            )
+        });
+        if in_statement_tail {
+            if let Some(query) = inner.as_ref().filter(|n| self.reads_on_one_line(n)) {
+                return self.lower_inline_query(query);
+            }
+        }
+        self.lower_query_block(inner)
+    }
+
+    /// Whether a parenthesized query is short enough to sit inside its line.
+    pub(super) fn reads_on_one_line(&self, query: &SyntaxNode) -> bool {
+        let mut width = 0;
+        for token in query
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+        {
+            if token.kind().is_comment() {
+                return false;
+            }
+            if !token.kind().is_trivia() {
+                width += token.text().chars().count() + 1;
+            }
+        }
+        width <= self.ctx.line_width * 2 / 3
+    }
+
+    /// `(query)` on the current line.
+    pub(super) fn lower_inline_query(&mut self, query: &SyntaxNode) -> Doc {
+        let open_sep = self.sep_before(L_PAREN);
+        self.reset();
+        let body = self.lower_node(query);
+        self.resume_after(R_PAREN);
+        concat(vec![open_sep, text("("), body, text(")")])
+    }
+
+    /// `(`, the query indented on its own lines, `)`.
+    pub(super) fn lower_query_block(&mut self, inner: Option<SyntaxNode>) -> Doc {
+        let open_sep = self.sep_before(L_PAREN);
         self.reset();
         let body = inner.map(|n| self.lower_query(&n)).unwrap_or_else(empty);
         self.resume_after(R_PAREN);

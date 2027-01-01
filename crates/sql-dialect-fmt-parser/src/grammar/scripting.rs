@@ -138,6 +138,15 @@ fn simple_script_stmt(p: &mut Parser, node: SyntaxKind) {
     let m = p.start();
     let mut first = true;
     while !p.at(SEMICOLON) && !p.at_eof() {
+        // A query in parentheses gets a node of its own, so it is laid out like any other.
+        if super::query::at_subquery(p)
+            && p.try_parse(|p| {
+                super::query::subquery(p);
+            })
+        {
+            first = false;
+            continue;
+        }
         // Up-case the scripting structural words that are not reserved, but only in a position where
         // the word cannot be an identifier — so a variable literally named `default`/`break` is left
         // alone. `DEFAULT` introduces a value and never starts a statement; `BREAK`/`CONTINUE` are

@@ -73,6 +73,11 @@ fn query_primary(p: &mut Parser) -> Option<CompletedMarker> {
     }
 }
 
+/// A `(` that opens a query.
+pub(super) fn at_subquery(p: &Parser) -> bool {
+    p.at(L_PAREN) && (p.nth_at(1, SELECT_KW) || p.nth_at(1, WITH_KW))
+}
+
 pub(super) fn subquery(p: &mut Parser) -> CompletedMarker {
     let m = p.start();
     p.expect(L_PAREN);

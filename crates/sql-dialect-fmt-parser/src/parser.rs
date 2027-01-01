@@ -193,6 +193,22 @@ impl<'a> Parser<'a> {
             }
     }
 
+    // ---- speculation ----
+
+    /// Run `parse`, undoing everything it did if it recorded an error. For a construct inside an
+    /// otherwise free-form statement, where failing must leave the tokens for the caller.
+    pub(crate) fn try_parse(&mut self, parse: impl FnOnce(&mut Self)) -> bool {
+        let (pos, events, errors) = (self.pos, self.events.len(), self.errors.len());
+        parse(self);
+        if self.errors.len() == errors {
+            return true;
+        }
+        self.events.truncate(events);
+        self.errors.truncate(errors);
+        self.pos = pos;
+        false
+    }
+
     // ---- consumption ----
 
     fn advance(&mut self, kind: SyntaxKind) {

@@ -199,3 +199,39 @@ fn incomplete_input_neither_panics_nor_loses_a_leading_comment() {
         assert!(out.contains("/* b */"), "{dialect:?}: {out:?}");
     }
 }
+
+#[test]
+fn a_long_query_in_parentheses_is_laid_out_wherever_it_sits() {
+    let options = FormatOptions::default();
+    let query =
+        "select max(order_total) as biggest_order_total from orders where ordered_at >= start_date";
+    let laid_out = "(\n  SELECT\n    max(order_total) AS biggest_order_total\n  FROM orders\n  WHERE ordered_at >= start_date\n)";
+    for (before, after) in [
+        (
+            "select a from t where a in ",
+            "SELECT\n  a\nFROM t\nWHERE a IN ",
+        ),
+        ("set x = ", "SET x = "),
+    ] {
+        assert_eq!(
+            format(&format!("{before}({query});\n"), &options),
+            format!("{after}{laid_out};\n")
+        );
+    }
+    let block = format(
+        &format!("begin\n  let x := ({query});\n  return table ({query});\nend;\n"),
+        &options,
+    );
+    assert!(block.contains("LET x := (\n    SELECT\n"), "{block}");
+    assert!(block.contains("RETURN TABLE(\n    SELECT\n"), "{block}");
+    // Short ones stay on their line.
+    for short in [
+        "SET x = (SELECT 1);\n",
+        "BEGIN\n  LET y := (SELECT max(id) FROM u);\nEND;\n",
+    ] {
+        assert_eq!(format(short, &options), short);
+    }
+    // One the parser cannot follow is left to the statement, as before.
+    let odd = "BEGIN\n  LET y := (SELECT 1 !! 2);\nEND;\n";
+    assert_eq!(format(odd, &options), odd);
+}
