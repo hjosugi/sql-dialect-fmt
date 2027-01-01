@@ -252,3 +252,12 @@ fn a_comment_by_a_stray_comma_does_not_keep_moving() {
     let once = format("show[,--\n<", &options);
     assert_eq!(format(&once, &options), once, "{once:?}");
 }
+
+#[test]
+fn a_selected_block_gets_no_semicolon_the_whole_file_would_not_add() {
+    let options = FormatOptions::default();
+    let source = "begin\n  return 1;\nend\ncreate table t (a int);\n";
+    let edit = sql_dialect_fmt_formatter::format_range(source, 0..5, &options).unwrap();
+    assert_eq!(edit.new_text, "BEGIN\n  RETURN 1;\nEND");
+    assert!(!format(source, &options).contains("END;"));
+}

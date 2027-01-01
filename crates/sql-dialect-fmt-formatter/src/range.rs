@@ -67,6 +67,11 @@ pub fn format_range(
     // one that the untouched tail already provides — drop it so a same-line trailing comment in the
     // tail stays on the statement's line instead of being pushed down.
     let mut new_text = strip_one_trailing_newline(&formatted).to_string();
+    // The block formatted alone looks like the last thing in the file, and would get a `;`. Where
+    // more statements follow without one, add none, as whole-document formatting does.
+    if last.runs_into_next && new_text.ends_with(';') {
+        new_text.pop();
+    }
     // A `--` comment now ending the block must not swallow what follows on the same line.
     let tail = source[block_range.end..].trim_start_matches([' ', '\t']);
     if !tail.is_empty()
@@ -101,6 +106,8 @@ fn ends_in_line_comment(text: &str, options: &FormatOptions) -> bool {
 struct StatementSpan {
     sig_start: usize,
     full_end: usize,
+    /// Another statement follows with no `;` between them.
+    runs_into_next: bool,
 }
 
 impl StatementSpan {
@@ -121,6 +128,7 @@ fn collect_statements(root: &SyntaxNode) -> Vec<StatementSpan> {
                 spans.push(StatementSpan {
                     sig_start,
                     full_end: node_end,
+                    runs_into_next: true,
                 });
             }
             let node_start = usize::from(node.text_range().start());
@@ -132,6 +140,7 @@ fn collect_statements(root: &SyntaxNode) -> Vec<StatementSpan> {
                     spans.push(StatementSpan {
                         sig_start,
                         full_end: usize::from(token.text_range().end()),
+                        runs_into_next: false,
                     });
                 }
             }
@@ -141,6 +150,7 @@ fn collect_statements(root: &SyntaxNode) -> Vec<StatementSpan> {
         spans.push(StatementSpan {
             sig_start,
             full_end: node_end,
+            runs_into_next: false,
         });
     }
     spans
