@@ -2068,6 +2068,18 @@ fn comments_between_a_trailing_comma_and_a_bracket_stay_in_order() {
 }
 
 #[test]
+fn an_anonymous_procedure_is_reported_as_left_as_written() {
+    let source =
+        "with p as procedure() returns int language sql as $$ begin return 1; end $$ call p();\n";
+    let options = sql_dialect_fmt_formatter::FormatOptions::default();
+    let (result, kept) =
+        sql_dialect_fmt_formatter::format_reporting(source, &options, Default::default());
+    assert_eq!(result.formatted, source);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].reason.contains("AS PROCEDURE"));
+}
+
+#[test]
 fn fmt_off_inside_a_statement_keeps_that_statement_only() {
     let kept = "with a as (\n-- fmt: off\n  select   1,2\n-- fmt: on\n) select * from a;\n";
     let source = format!("select   1;\n{kept}select   3;\n");

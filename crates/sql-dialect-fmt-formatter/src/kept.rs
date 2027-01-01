@@ -15,6 +15,8 @@ thread_local! {
     static LOG: RefCell<Option<Vec<Kept>>> = const { RefCell::new(None) };
 }
 
+pub(crate) const ANONYMOUS_PROCEDURE: &str =
+    "left as written: a `WITH ... AS PROCEDURE` statement is not laid out yet";
 pub(crate) const DIRECTIVE_BESIDE_CODE: &str = "left as written: a `fmt: off` or `fmt: on` comment beside code does nothing there, and formatting could move it onto a line of its own";
 
 /// Run `format`, collecting what it leaves as written.

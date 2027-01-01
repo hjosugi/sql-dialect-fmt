@@ -1028,7 +1028,20 @@ impl Lowerer {
             CREATE_STMT => self.lower_create(node),
             EXECUTE_STMT => self.lower_execute(node),
             EXPLAIN_STMT => self.lower_explain(node),
-            ANONYMOUS_PROCEDURE_STMT => self.verbatim_node(node),
+            ANONYMOUS_PROCEDURE_STMT => {
+                let start = node
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .find(|token| !token.kind().is_trivia())
+                    .map_or(node.text_range().start(), |token| {
+                        token.text_range().start()
+                    });
+                kept::report(
+                    usize::from(start)..usize::from(node.text_range().end()),
+                    kept::ANONYMOUS_PROCEDURE,
+                );
+                self.verbatim_node(node)
+            }
             ALTER_STMT => self.lower_alter(node),
             ALTER_ACTION => self.lower_alter_action(node),
             USE_STMT | SHOW_STMT | DESCRIBE_STMT | TRUNCATE_STMT | TRANSACTION_STMT
