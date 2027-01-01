@@ -10,10 +10,13 @@ touches every row.
   added between statements, to SQL function bodies, or to dbt/Jinja templates.
 - Keeps the empty lines inside a statement, moves a multi-line comment as a whole, keeps a short
   `GRANT` on one line, and accepts `-- fmt: off` inside a statement.
+- Puts one table on each line of a long comma-separated `FROM`, and cases the Scripting words
+  `OPEN`, `CLOSE`, `EXIT`, `RAISE`, `WHEN OTHER` and the like as keywords.
 - Reads more Snowflake syntax that used to leave the whole file unformatted, such as
   `ORDER BY ALL`, `EXPLAIN`, `PIVOT ... ANY` and `FOR UPDATE`.
 - The nearest `sql-dialect-fmt.toml` decides the style, as on the command line, including
-  `exclude`. The extension's formatting settings are ignored under it, and
+  `exclude`, which the language server did not apply. The extension's formatting settings are
+  ignored under it, and
   `sqlDialectFmt.useEditorIndentation` is now off by default.
 - What is left as written is underlined with the reason and listed in **Problems** until it is
   fixed. A mistake in `sql-dialect-fmt.toml` is marked in that file. **Format Selection**

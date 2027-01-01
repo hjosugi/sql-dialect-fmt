@@ -42,6 +42,13 @@ The published crates share a single workspace version (see `RELEASING.md`).
   `OVERLAY` / `POSITION` keyword arguments, lambdas (typed ones too), `MERGE ... ALL BY NAME`,
   view column comments and policies, `ls` / `rm`, and anonymous procedures. `CREATE ALERT`,
   `CLONE ... AT`, `FROM SHARE` and `DATABASE ROLE` are no longer split into one word per line.
+- A comma-separated `FROM` that does not fit on one line puts one table on each line. Long lists,
+  `LATERAL FLATTEN` above all, were packed against one another past the line width.
+- `OPEN`, `CLOSE`, `EXIT`, `LEAVE`, `ITERATE`, `RAISE`, `AWAIT`, `CANCEL`, `ASYNC (...)` and
+  `WHEN OTHER` in Snowflake Scripting follow the keyword case like `BREAK` and `CONTINUE`, and a
+  variable named `break` is no longer up-cased.
+- Language server: a file the project's `exclude` covers is left alone. It was formatted.
+- VS Code: the status bar names the line as it is after formatting, not before.
 - VS Code: warnings stay until what they are about is fixed. Formatting, or any keystroke, removed
   them all.
 - VS Code: an unquoted `file://` path is no longer coloured as a comment.
