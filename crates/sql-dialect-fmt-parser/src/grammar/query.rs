@@ -191,6 +191,8 @@ fn select_clauses_after_from(p: &mut Parser) {
     }
     if p.dialect().supports_select_for_clause() && p.at(FOR_KW) {
         select_for_clause(p);
+    } else if p.at(FOR_KW) && p.nth_at(1, UPDATE_KW) {
+        for_update_clause(p);
     }
     if p.dialect().supports_settings_clause() && p.nth_contextual(0, ContextualKeyword::Settings) {
         settings_clause(p);
@@ -425,6 +427,9 @@ pub(super) fn table_ref(p: &mut Parser) {
         let r = p.start();
         p.bump(VARIABLE);
         r.complete(p, NAME_REF);
+    } else if p.nth_contextual(0, ContextualKeyword::SemanticView) && p.nth_at(1, L_PAREN) {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+        balanced_parens(p);
     } else if p.at(AT) {
         // A staged-file source: `FROM @stage[/path] [( FILE_FORMAT => ... )]` (data-load transform).
         stage_ref(p);
@@ -514,13 +519,13 @@ fn lateral_view(p: &mut Parser) {
 }
 
 /// Time-travel: `AT ( ... )` / `BEFORE ( ... )` (`at`/`before` are contextual keywords).
-fn at_time_travel(p: &Parser) -> bool {
+pub(super) fn at_time_travel(p: &Parser) -> bool {
     (p.nth_contextual(0, ContextualKeyword::At) || p.nth_contextual(0, ContextualKeyword::Before))
         && p.nth_at(1, L_PAREN)
 }
 
 /// `<table> {AT|BEFORE} ( TIMESTAMP|OFFSET|STATEMENT => ... )`, captured leniently.
-fn time_travel(p: &mut Parser) {
+pub(super) fn time_travel(p: &mut Parser) {
     let m = p.start();
     p.bump_as(CONTEXTUAL_KEYWORD); // AT / BEFORE (contextual keyword)
     if p.at(L_PAREN) {
@@ -582,6 +587,14 @@ fn pivot_clause(p: &mut Parser) {
     let m = p.start();
     let is_pivot = p.at(PIVOT_KW);
     p.bump_any(); // PIVOT or UNPIVOT
+    if !is_pivot
+        && (p.nth_contextual(0, ContextualKeyword::Include)
+            || p.nth_contextual(0, ContextualKeyword::Exclude))
+        && p.nth_at(1, NULLS_KW)
+    {
+        p.bump_as(CONTEXTUAL_KEYWORD); // INCLUDE / EXCLUDE
+        p.bump(NULLS_KW);
+    }
     p.expect(L_PAREN);
     if is_pivot {
         // PIVOT ( <agg>(col) FOR col IN ( value, ... ) )
@@ -594,7 +607,14 @@ fn pivot_clause(p: &mut Parser) {
     name_ref(p);
     p.expect(IN_KW);
     p.expect(L_PAREN);
-    if !p.at(R_PAREN) {
+    if is_pivot && p.at(ANY_KW) {
+        p.bump(ANY_KW); // every value, optionally in an order
+        if p.at(ORDER_KW) {
+            order_by_clause(p);
+        }
+    } else if is_pivot && (p.at(SELECT_KW) || p.at(WITH_KW)) {
+        query_expr(p);
+    } else if !p.at(R_PAREN) {
         pivot_value(p);
         while p.eat(COMMA) {
             if p.at(R_PAREN) {
@@ -604,6 +624,14 @@ fn pivot_clause(p: &mut Parser) {
         }
     }
     p.expect(R_PAREN);
+    if is_pivot && p.nth_contextual(0, ContextualKeyword::Default) && p.nth_at(1, ON_KW) {
+        p.bump_as(CONTEXTUAL_KEYWORD); // DEFAULT
+        p.bump(ON_KW);
+        p.expect(NULL_KW);
+        p.expect(L_PAREN);
+        expr(p);
+        p.expect(R_PAREN);
+    }
     p.expect(R_PAREN);
     m.complete(p, PIVOT_CLAUSE);
 }
@@ -870,7 +898,11 @@ fn databricks_query_distribution_clause(p: &mut Parser) {
 
 fn order_by_item(p: &mut Parser) {
     let m = p.start();
-    expr(p);
+    if p.at(ALL_KW) && !p.nth_at(1, L_PAREN) {
+        p.bump(ALL_KW);
+    } else {
+        expr(p);
+    }
     if p.at(ASC_KW) || p.at(DESC_KW) {
         p.bump_any();
     }
@@ -919,6 +951,20 @@ fn select_for_clause(p: &mut Parser) {
         } else {
             p.bump_any();
         }
+    }
+    m.complete(p, FOR_CLAUSE);
+}
+
+/// `FOR UPDATE [NOWAIT | WAIT <seconds>]`: lock the rows read.
+fn for_update_clause(p: &mut Parser) {
+    let m = p.start();
+    p.bump(FOR_KW);
+    p.bump(UPDATE_KW);
+    if p.nth_contextual(0, ContextualKeyword::Nowait) {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+    } else if p.nth_contextual(0, ContextualKeyword::Wait) {
+        p.bump_as(CONTEXTUAL_KEYWORD);
+        expr(p);
     }
     m.complete(p, FOR_CLAUSE);
 }

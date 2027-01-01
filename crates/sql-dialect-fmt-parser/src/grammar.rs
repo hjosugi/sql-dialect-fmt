@@ -113,8 +113,8 @@ fn name_ref(p: &mut Parser) -> CompletedMarker {
         p.bump_any();
         while p.at(DOT) {
             p.bump(DOT);
-            if p.at_name() {
-                p.bump_any();
+            if p.at_name() || p.at(VARIABLE) {
+                p.bump_any(); // `t.$1`: a column by position
             } else if p.at(STAR) {
                 p.bump(STAR); // qualified star: t.*
                 break;

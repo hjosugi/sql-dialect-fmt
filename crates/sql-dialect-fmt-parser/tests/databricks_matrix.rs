@@ -324,14 +324,14 @@ fn snowflake_only_words_are_identifiers_under_databricks_but_reserved_in_snowfla
 }
 
 #[test]
-fn databricks_lambdas_do_not_parse_clean_under_snowflake() {
+fn lambdas_do_not_parse_clean_in_a_dialect_without_them() {
     let parsed = parse_with_dialect(
         "SELECT transform(items, x -> x + 1) FROM events",
-        Dialect::Snowflake,
+        Dialect::BigQuery,
     );
     assert!(
         !parsed.errors().is_empty(),
-        "Snowflake must not parse Databricks lambda arrows cleanly"
+        "BigQuery must not parse lambda arrows cleanly"
     );
     // Lossless even when it errors.
     assert_eq!(

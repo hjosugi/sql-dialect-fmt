@@ -166,13 +166,13 @@ fn databricks_lexer_gap_tokens_parse_cleanly() {
 }
 
 #[test]
-fn snowflake_mode_does_not_accept_databricks_lambdas_cleanly() {
+fn a_dialect_without_lambdas_does_not_accept_them() {
     let parsed = parse_with_dialect(
         "SELECT transform(items, x -> x + 1) FROM events",
-        Dialect::Snowflake,
+        Dialect::BigQuery,
     );
     assert!(
         !parsed.errors().is_empty(),
-        "Snowflake mode should not parse Databricks lambda arrows cleanly"
+        "BigQuery mode should not parse lambda arrows cleanly"
     );
 }

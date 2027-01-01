@@ -388,6 +388,10 @@ pub enum SyntaxKind {
     // Phase 8 / scripting-adjacent statements
     SET_STMT,
     EXECUTE_STMT,
+    /// `EXPLAIN [USING <format>] <statement>`.
+    EXPLAIN_STMT,
+    /// `WITH <name> AS PROCEDURE ... CALL <name>()`, kept as written.
+    ANONYMOUS_PROCEDURE_STMT,
     GROUPING_SETS,
     // Phase 6: COPY INTO
     COPY_STMT,

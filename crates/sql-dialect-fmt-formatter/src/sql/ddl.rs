@@ -200,7 +200,7 @@ impl Lowerer {
                 if token.kind().is_trivia() {
                     continue;
                 }
-                if token.kind() == AS_KW {
+                if matches!(token.kind(), AS_KW | THEN_KW) {
                     body_as = Some(token.clone()); // written on the body's own line below
                     continue;
                 }

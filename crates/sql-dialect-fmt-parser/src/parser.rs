@@ -156,6 +156,15 @@ impl<'a> Parser<'a> {
                 .eq_ignore_ascii_case(kw.text())
     }
 
+    /// Was the token just consumed this contextual keyword?
+    pub(crate) fn previous_contextual(&self, kw: ContextualKeyword) -> bool {
+        self.pos > 0
+            && self
+                .input
+                .text(self.pos - 1)
+                .eq_ignore_ascii_case(kw.text())
+    }
+
     /// Is the token `n` ahead any of the given contextual keywords?
     pub(crate) fn nth_any_contextual(&self, n: usize, kws: &[ContextualKeyword]) -> bool {
         kws.iter().any(|&kw| self.nth_contextual(n, kw))

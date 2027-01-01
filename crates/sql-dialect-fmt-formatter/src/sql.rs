@@ -736,6 +736,23 @@ impl Lowerer {
         concat(parts)
     }
 
+    /// `EXPLAIN` on its own line, then the statement it explains.
+    fn lower_explain(&mut self, node: &SyntaxNode) -> Doc {
+        let mut parts = Vec::new();
+        for child in node.children_with_tokens() {
+            if let Some(token) = child.as_token() {
+                if !token.kind().is_trivia() {
+                    parts.push(self.token(token));
+                }
+            } else if let Some(statement) = child.as_node() {
+                parts.push(hard_line());
+                self.reset();
+                parts.push(self.lower_node(statement));
+            }
+        }
+        concat(parts)
+    }
+
     /// `node` as written, from its first significant token. Comments before that token are placed
     /// like any other token's, so they are not repeated by the slice.
     fn verbatim_node(&mut self, node: &SyntaxNode) -> Doc {
@@ -863,6 +880,8 @@ impl Lowerer {
             | MSCK_REPAIR_STMT => self.lower_children(node),
             CREATE_STMT => self.lower_create(node),
             EXECUTE_STMT => self.lower_execute(node),
+            EXPLAIN_STMT => self.lower_explain(node),
+            ANONYMOUS_PROCEDURE_STMT => self.verbatim_node(node),
             ALTER_STMT => self.lower_alter(node),
             ALTER_ACTION => self.lower_alter_action(node),
             USE_STMT | SHOW_STMT | DESCRIBE_STMT | TRUNCATE_STMT | TRANSACTION_STMT
