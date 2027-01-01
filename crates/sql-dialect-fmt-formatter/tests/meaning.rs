@@ -261,3 +261,22 @@ fn a_selected_block_gets_no_semicolon_the_whole_file_would_not_add() {
     assert_eq!(edit.new_text, "BEGIN\n  RETURN 1;\nEND");
     assert!(!format(source, &options).contains("END;"));
 }
+
+#[test]
+fn blank_lines_around_a_protected_block_survive() {
+    let options = FormatOptions::default();
+    let spaced = "select 1;\n\n-- fmt: off\nselect   2;\n-- fmt: on\n\nselect 3;\n";
+    let expected = "SELECT\n  1;\n\n-- fmt: off\nselect   2;\n-- fmt: on\n\nSELECT\n  3;\n";
+    assert_eq!(format(spaced, &options), expected);
+    assert_eq!(format(expected, &options), expected);
+    let tight = "select 1;\n-- fmt: off\nselect   2;\n-- fmt: on\nselect 3;\n";
+    assert_eq!(
+        format(tight, &options),
+        "SELECT\n  1;\n-- fmt: off\nselect   2;\n-- fmt: on\nSELECT\n  3;\n"
+    );
+    let between = "-- fmt: off\na;\n-- fmt: on\n\n-- fmt: off\nb;\n-- fmt: on\n\n";
+    assert_eq!(
+        format(between, &options),
+        "-- fmt: off\na;\n-- fmt: on\n\n-- fmt: off\nb;\n-- fmt: on\n"
+    );
+}

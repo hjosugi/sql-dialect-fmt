@@ -494,12 +494,20 @@ impl Lowerer {
             self.prev = None;
             self.prev_unary = false;
         }
-        for comment in leading {
+        // Punctuation hugs a comment in front of it, as it does one trailing the token before.
+        let punctuation = matches!(
+            token.kind(),
+            COMMA | SEMICOLON | R_PAREN | R_BRACKET | R_BRACE | DOT
+        );
+        let mut comments = leading.into_iter().peekable();
+        while let Some(comment) = comments.next() {
             parts.push(soft_space());
             parts.push(text(comment.text));
             // A block comment written in front of the token stays there.
             parts.push(if comment.ends_line {
                 hard_line()
+            } else if punctuation && comments.peek().is_none() {
+                empty()
             } else {
                 space()
             });
@@ -513,12 +521,7 @@ impl Lowerer {
         let after_block_comment = std::mem::take(&mut self.after_block_comment);
         let sep = if has_leading {
             empty()
-        } else if after_block_comment
-            && !matches!(
-                token.kind(),
-                COMMA | SEMICOLON | R_PAREN | R_BRACKET | R_BRACE | DOT
-            )
-        {
+        } else if after_block_comment && !punctuation {
             soft_space()
         } else {
             self.sep_before(token.kind())
@@ -557,8 +560,17 @@ impl Lowerer {
         };
         let mut parts = Vec::new();
         for comment in self.comments.take_leading(&first) {
+            if !comment.same_line {
+                parts.push(break_parent());
+                parts.push(fresh_line());
+            }
+            parts.push(soft_space());
             parts.push(text(comment.text));
-            parts.push(hard_line());
+            parts.push(if comment.ends_line {
+                hard_line()
+            } else {
+                space()
+            });
             if comment.blank_after {
                 parts.push(hard_line());
             }

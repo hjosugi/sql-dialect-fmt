@@ -571,7 +571,26 @@ fn format_directive_regions(
                 placeholders,
                 terminable <= region.end,
             );
-            formatted.push_str(&result.formatted);
+            // Each region is formatted on its own, which drops the blank lines at its edges; the
+            // ones that set a protected block off are the author's.
+            let head = &text[..text.len() - text.trim_start().len()];
+            let tail = &text[text.trim_end().len()..];
+            let (after_block, before_block) = (region.start > 0, region.end < source.len());
+            if result.formatted == text {
+                formatted.push_str(text);
+            } else if text.trim().is_empty() {
+                if after_block && before_block && !text.is_empty() {
+                    formatted.push('\n');
+                }
+            } else {
+                if after_block && head.contains('\n') {
+                    formatted.push('\n');
+                }
+                formatted.push_str(&result.formatted);
+                if before_block && tail.matches('\n').count() > 1 {
+                    formatted.push('\n');
+                }
+            }
             parse_errors.extend(result.parse_errors);
         } else {
             formatted.push_str(text);

@@ -185,7 +185,8 @@ impl Comments {
 /// Whether code follows `comment` on its source line.
 fn precedes_code_on_line(comment: &SyntaxToken) -> bool {
     std::iter::successors(comment.next_token(), SyntaxToken::next_token)
-        .find(|token| token.kind() != WHITESPACE)
+        // `a, /* b */ /* c */ d`: both label `d`.
+        .find(|token| !matches!(token.kind(), WHITESPACE | BLOCK_COMMENT))
         .is_some_and(|token| !token.kind().is_trivia())
 }
 
