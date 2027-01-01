@@ -840,7 +840,8 @@ fn column_def(p: &mut Parser) {
     // option, e.g. a column named `comment`), so that leading token is taken verbatim, never
     // up-cased, before the constraint words that follow it are tagged.
     let starts_with_constraint = p.nth_any_contextual(0, DDL_CONSTRAINT_START_CONTEXTUAL_WORDS);
-    if !starts_with_constraint && !p.at(COMMA) && !p.at(R_PAREN) && !p.at_eof() {
+    // A `(` is not a name: taking it as one would let its `)` close the whole list.
+    if !starts_with_constraint && !p.at(L_PAREN) && !p.at(COMMA) && !p.at(R_PAREN) && !p.at_eof() {
         p.bump_any(); // the column name (verbatim, even if it spells a contextual word)
     }
     balanced_token_run_until(p, |p| p.at(COMMA) || p.at(R_PAREN), bump_ddl_word);

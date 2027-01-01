@@ -353,3 +353,20 @@ fn what_is_left_as_written_is_reported_at_its_place() {
         ["copy into t from @ -- here\n s/path"]
     );
 }
+
+#[test]
+fn a_comment_after_a_semicolon_inside_a_block_stays_after_it() {
+    assert_eq!(
+        stable("begin\n  insert into t values (a); -- c\nend;\n"),
+        "BEGIN\n  INSERT INTO t\n  VALUES (a); -- c\nEND;\n"
+    );
+    assert_eq!(
+        stable("begin\n  return 1; /* c */\nend;\n"),
+        "BEGIN\n  RETURN 1; /* c */\nEND;\n"
+    );
+    // The line already ends in a comment: the next one takes a line inside the body.
+    assert_eq!(
+        stable("begin\n  return 1 -- a\n; -- c\nend;\n"),
+        "BEGIN\n  RETURN 1; -- a\n  -- c\nEND;\n"
+    );
+}

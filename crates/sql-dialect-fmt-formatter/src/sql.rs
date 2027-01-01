@@ -474,16 +474,42 @@ impl Lowerer {
             .last()
             .map(|token| self.comments.take_before_semicolon(&token))
             .unwrap_or_default();
-        if held.is_empty() {
-            return text(";");
-        }
         let mut parts = Vec::new();
-        for comment in held {
+        // A `--` comment still waiting for this line's end gets the line to itself.
+        let line_taken = held.is_empty() && self.line_comment_pending;
+        for comment in &held {
             parts.push(hard_line());
-            parts.push(text(comment.text));
+            parts.push(text(comment.text.clone()));
         }
-        parts.push(hard_line());
+        if !held.is_empty() {
+            parts.push(hard_line());
+        }
         parts.push(text(";"));
+
+        let Some(semicolon) = following(stmt)
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())
+            .filter(|token| token.kind() == SEMICOLON)
+        else {
+            return concat(parts);
+        };
+        let after = self.comments.take_trailing(&semicolon);
+        let Some(ends_line) = after.last().map(|comment| comment.is_line) else {
+            return concat(parts);
+        };
+        let mut comments = vec![if line_taken { hard_line() } else { space() }];
+        for (index, comment) in after.into_iter().enumerate() {
+            if index > 0 {
+                comments.push(space());
+            }
+            comments.push(text(comment.text));
+        }
+        if line_taken || ends_line {
+            parts.push(comment_suffix(concat(comments)));
+            parts.push(break_parent());
+        } else {
+            parts.extend(comments);
+        }
         concat(parts)
     }
 

@@ -53,6 +53,8 @@ impl Comments {
         let mut previous = None;
         let mut pending_leading: Vec<CommentInfo> = Vec::new();
         let mut newlines_after_comment = 0;
+        // The `;` just written inside a block, while its line is still open.
+        let mut semicolon = None;
 
         for token in stmt
             .descendants_with_tokens()
@@ -60,6 +62,7 @@ impl Comments {
         {
             let kind = token.kind();
             if kind == NEWLINE {
+                semicolon = None;
                 if let Some(comment) = pending_leading.last_mut() {
                     comment.ends_line = true;
                     newlines_after_comment += 1;
@@ -103,6 +106,12 @@ impl Comments {
                     newline_since = false;
                     continue;
                 }
+                // A comment that ended the line of a `;` ends the line of the `;` written for it.
+                if let Some(semicolon) = semicolon {
+                    comments.trailing.entry(semicolon).or_default().push(info);
+                    newline_since = false;
+                    continue;
+                }
                 match last_significant {
                     // Only one `--` comment can end a line. A second one (written after the comma
                     // on the following line) leads the next token instead of being glued on.
@@ -128,8 +137,8 @@ impl Comments {
                 newline_since = false;
                 continue;
             }
-            // Inside a block the `;` is synthesized too, so a comment written after one stays with
-            // the statement before it. Comments on their own lines before it are written above it.
+            // Inside a block the `;` is synthesized too, so comments written after one are kept
+            // for it, and comments on their own lines before it are written above it.
             if kind == SEMICOLON {
                 if let Some(anchor) = last_significant {
                     if !pending_leading.is_empty() {
@@ -139,6 +148,7 @@ impl Comments {
                             .or_default()
                             .append(&mut pending_leading);
                     }
+                    semicolon = Some(offset(&token));
                     previous = Some(SEMICOLON);
                     newline_since = false;
                     continue;
@@ -171,6 +181,7 @@ impl Comments {
                 continue;
             }
 
+            semicolon = None;
             // A significant token: it owns any pending leading comments and becomes the new anchor.
             let start = offset(&token);
             if !pending_leading.is_empty() {

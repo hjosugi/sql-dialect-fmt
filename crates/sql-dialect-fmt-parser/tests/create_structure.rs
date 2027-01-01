@@ -78,3 +78,10 @@ fn null_input_behavior_is_not_a_second_return_type() {
         1
     );
 }
+
+#[test]
+fn a_bracket_in_a_column_list_does_not_close_the_list() {
+    let parsed =
+        sql_dialect_fmt_parser::parse("create table t (a int, (b) tblproperties ('k' = 'v')\n");
+    assert!(!parsed.errors().is_empty());
+}
