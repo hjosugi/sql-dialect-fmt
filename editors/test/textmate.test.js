@@ -331,3 +331,35 @@ test("nested braces and strings inside ${...} stay one template expression", asy
   );
   assert.ok(stringBrace, "expected a '}' scoped as string content inside the placeholder");
 });
+
+test("MySQL-family files colour # comments and backtick names", async () => {
+  await ensureOniguruma();
+  const grammars = {
+    "source.sql.dialect-fmt": "sql.tmLanguage.json",
+    "source.sql.dialect-fmt.mysql": "mysql.tmLanguage.json",
+  };
+  const registry = new textmate.Registry({
+    onigLib: Promise.resolve({
+      createOnigScanner: (patterns) => new oniguruma.OnigScanner(patterns),
+      createOnigString: (source) => new oniguruma.OnigString(source),
+    }),
+    loadGrammar: async (scopeName) => {
+      const file = grammars[scopeName];
+      if (!file) {
+        return null;
+      }
+      const grammarPath = path.join(EDITORS_DIR, file);
+      return textmate.parseRawGrammar(fs.readFileSync(grammarPath, "utf8"), grammarPath);
+    },
+  });
+  const grammar = await registry.loadGrammar("source.sql.dialect-fmt.mysql");
+  const line = "select `order` from t # it's a note";
+  const { tokens } = grammar.tokenizeLine(line, textmate.INITIAL);
+  const scopesAt = (text) => {
+    const at = line.indexOf(text);
+    return tokens.find((token) => token.startIndex <= at && at < token.endIndex).scopes.join(" ");
+  };
+  assert.match(scopesAt("order"), /string\.quoted\.other\.identifier/);
+  assert.match(scopesAt("note"), /comment\.line\.number-sign/);
+  assert.match(scopesAt("select"), /keyword/);
+});

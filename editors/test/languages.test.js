@@ -40,5 +40,12 @@ test("the dialect-neutral grammar parses and is shared by the dialect languages"
   const shared = pkg.contributes.grammars.filter(
     (grammar) => grammar.path === "./sql.tmLanguage.json",
   );
-  assert.ok(shared.length >= 20, "expected the dialect languages to share the neutral grammar");
+  const mysqlFamily = pkg.contributes.grammars.filter(
+    (grammar) => grammar.path === "./mysql.tmLanguage.json",
+  );
+  assert.equal(mysqlFamily.length, 5);
+  assert.ok(
+    shared.length + mysqlFamily.length >= 20,
+    "expected the dialect languages to share the neutral grammar",
+  );
 });
