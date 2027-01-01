@@ -141,6 +141,7 @@ pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) ->
         let mut end_comments = lowered.end_comments;
         let mut held = Vec::new();
         let mut held_tokens = Vec::new();
+        let mut line_end = Vec::new();
         if has_semicolon(&stmt) {
             end_comments.retain(|comment| {
                 if !comment.same_line {
@@ -151,14 +152,31 @@ pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) ->
             for token in following(&stmt)
                 .map_while(|element| element.into_token())
                 .take_while(|token| token.kind() != SEMICOLON)
-                .filter(|token| token.kind().is_comment() && !follows_code_on_line(token))
+                .filter(|token| token.kind().is_comment())
             {
-                held.push(token.text().trim_end().to_string());
-                held_tokens.push(token);
+                if follows_code_on_line(&token) {
+                    line_end.push(token);
+                } else {
+                    held.push(token.text().trim_end().to_string());
+                    held_tokens.push(token);
+                }
             }
         }
         // A `GO` batch separator is a bare line, not a semicolon-terminated statement.
         if !matches!(stmt.kind(), GO_STMT | TEMPLATE_STMT) && terminates(&stmt, terminate_last) {
+            // The `;` moves below the held comments, so what ended the statement's line ends it
+            // before them.
+            if !held.is_empty() {
+                for comment in std::mem::take(&mut end_comments) {
+                    parts.push(space());
+                    parts.push(text(comment.text));
+                }
+                for token in line_end {
+                    parts.push(space());
+                    parts.push(text(token.text().trim_end().to_string()));
+                    held_tokens.push(token);
+                }
+            }
             if ctx.newline_before_semicolon || !held.is_empty() {
                 for comment in held {
                     parts.push(hard_line());
@@ -732,10 +750,36 @@ impl Lowerer {
                 parts.push(hard_line());
             }
         }
-        let start = first.text_range().start() - node.text_range().start();
-        let mut source = node.text().to_string().split_off(usize::from(start));
-        source.truncate(source.trim_end().len());
-        parts.push(text(source));
+        // The slice carries the comments inside it; one after its last token is still to write.
+        let tokens: Vec<SyntaxToken> = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        let last = tokens.last().unwrap_or(&first);
+        for token in &tokens[1..] {
+            self.comments.take_leading(token);
+        }
+        for token in &tokens[..tokens.len() - 1] {
+            self.comments.take_trailing(token);
+        }
+        let from = node.text_range().start();
+        let mut source = node.text().to_string();
+        source.truncate(usize::from(last.text_range().end() - from));
+        parts.push(text(
+            source.split_off(usize::from(first.text_range().start() - from)),
+        ));
+        for comment in self.comments.take_trailing(last) {
+            if comment.is_line {
+                parts.push(comment_suffix(concat(vec![space(), text(comment.text)])));
+                parts.push(break_parent());
+                self.line_comment_pending = true;
+            } else {
+                parts.push(space());
+                parts.push(text(comment.text));
+                self.after_block_comment = true;
+            }
+        }
         concat(parts)
     }
 

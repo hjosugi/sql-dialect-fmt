@@ -344,14 +344,6 @@ fn what_is_left_as_written_is_reported_at_its_place() {
         .range
         .start;
     assert!(at >= broken.find("select max").unwrap() && at < broken.find("end;").unwrap());
-    // A statement with a comment the layout cannot place, here inside a stage path.
-    assert_eq!(
-        kept("select 1;\ncopy into t from @ -- here\n s/path;\n")
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>(),
-        ["copy into t from @ -- here\n s/path"]
-    );
 }
 
 #[test]
@@ -383,4 +375,13 @@ fn a_comment_before_a_semicolon_inside_a_block_stays_outside_brackets() {
     );
     stable("begin\n  return 1\n  /* a */ /* b */ ;\nend;\n");
     stable("begin\n  return 1 /* x */ -- a\n; /* y */ -- b\nend;\n");
+}
+
+#[test]
+fn a_comment_by_a_stage_path_or_a_subquery_bracket_stays_there() {
+    assert_eq!(
+        stable("copy into t (a) from (select $1 from @s/path -- c\n);\n"),
+        "COPY INTO t (a)\nFROM (\n  SELECT\n    $1\n  FROM @s/path -- c\n);\n"
+    );
+    assert!(stable("set x = (select max(id) from t -- c\n);\n").contains("FROM t -- c\n"));
 }

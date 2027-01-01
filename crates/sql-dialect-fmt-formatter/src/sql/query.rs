@@ -269,13 +269,19 @@ impl Lowerer {
 
     /// Whether a parenthesized query is short enough to sit inside its line.
     pub(super) fn reads_on_one_line(&self, query: &SyntaxNode) -> bool {
-        // A comment between the `(` and what precedes it would end up inside.
+        // A comment between the `(` and what precedes it would end up inside, and one before the
+        // `)` would end up outside.
         let commented_before = query.first_token().is_some_and(|first| {
             std::iter::successors(first.prev_token(), |token| token.prev_token())
                 .take_while(|token| token.kind().is_trivia() || token.kind() == L_PAREN)
                 .any(|token| token.kind().is_comment())
         });
-        if commented_before {
+        let commented_after = query.last_token().is_some_and(|last| {
+            std::iter::successors(last.next_token(), |token| token.next_token())
+                .take_while(|token| token.kind().is_trivia())
+                .any(|token| token.kind().is_comment())
+        });
+        if commented_before || commented_after {
             return false;
         }
         let limit = self.ctx.line_width * 2 / 3;
