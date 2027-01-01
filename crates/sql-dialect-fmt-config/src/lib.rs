@@ -20,6 +20,49 @@ use sql_dialect_fmt_parser::Dialect;
 /// The file name the CLI looks for when walking up directories.
 pub const CONFIG_FILE_NAME: &str = "sql-dialect-fmt.toml";
 
+/// `line 2: ...`, and for a misspelt key the one probably meant.
+fn explain(text: &str, error: &toml::de::Error) -> String {
+    let mut message = error.message().trim_end().to_string();
+    if let Some((name, expected)) = message
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.split_once('`'))
+    {
+        let meant = expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|key| (edit_distance(name, key), key))
+            .min()
+            .filter(|(distance, _)| *distance <= 2);
+        message = match meant {
+            Some((_, key)) => format!("unknown key `{name}` (did you mean `{key}`?)"),
+            None => format!("unknown key `{name}`"),
+        };
+    }
+    match error.span() {
+        Some(span) => {
+            let before = text.as_bytes().iter().take(span.start);
+            let line = before.filter(|byte| **byte == b'\n').count() + 1;
+            format!("line {line}: {message}")
+        }
+        None => message,
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, from) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, to) in b.chars().enumerate() {
+            let substitute = diagonal + usize::from(from != to);
+            diagonal = row[j + 1];
+            row[j + 1] = substitute.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[row.len() - 1]
+}
+
 /// A parsed `sql-dialect-fmt.toml`. Every field is optional; absent fields fall back to the formatter
 /// defaults (or to a CLI flag, which is layered on top afterwards).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -250,10 +293,7 @@ string_enum_deserializer!(deserialize_comma_style, CommaStyle, parse_comma_style
 impl Config {
     /// Parse a config from TOML source text.
     pub fn parse(text: &str) -> Result<Config, String> {
-        toml::from_str(text).map_err(|err| {
-            // `toml`'s message already carries line/column; strip the trailing newline it adds.
-            err.message().trim_end().to_string()
-        })
+        toml::from_str(text).map_err(|err| explain(text, &err))
     }
 
     /// Read and parse a config file, attributing any error to `path`.
@@ -525,6 +565,21 @@ mod tests {
         assert!(parse_line_ending("native").is_err());
         assert!(Config::parse("logical_operator_newline = \"middle\"\n").is_err());
         assert!(parse_logical_operator_newline("middle").is_err());
+    }
+
+    #[test]
+    fn errors_name_the_line_and_the_key_meant() {
+        assert_eq!(
+            Config::parse("indent_width = 2\nline_widht = 100\n").unwrap_err(),
+            "line 2: unknown key `line_widht` (did you mean `line_width`?)"
+        );
+        assert_eq!(
+            Config::parse("nonsense = 1\n").unwrap_err(),
+            "line 1: unknown key `nonsense`"
+        );
+        assert!(Config::parse("\nline_width = \"wide\"\n")
+            .unwrap_err()
+            .starts_with("line 2: "));
     }
 
     #[test]

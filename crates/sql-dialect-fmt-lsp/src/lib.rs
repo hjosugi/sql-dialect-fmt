@@ -15,7 +15,7 @@ use lsp_types::{
     MarkupKind, Position, Range, SemanticToken, SemanticTokenModifier, SemanticTokenType,
     SymbolKind, TextEdit,
 };
-use sql_dialect_fmt_formatter::{format, FormatOptions};
+use sql_dialect_fmt_formatter::{format_reporting, FormatOptions};
 use sql_dialect_fmt_highlight::semantic;
 use sql_dialect_fmt_parser::{Dialect, SyntaxKind, SyntaxNode};
 use sql_dialect_fmt_syntax::{keyword_texts, BUILTIN_TYPE_WORDS};
@@ -105,15 +105,32 @@ pub fn format_edits_with_encoding(
     options: &FormatOptions,
     encoding: PositionEncoding,
 ) -> Vec<TextEdit> {
-    let formatted = format(text, options);
-    if formatted == text {
-        return Vec::new();
-    }
+    format_edits_reporting(text, options, encoding).0
+}
+
+/// [`format_edits_with_encoding`], with a line for each part left as written.
+pub fn format_edits_reporting(
+    text: &str,
+    options: &FormatOptions,
+    encoding: PositionEncoding,
+) -> (Vec<TextEdit>, Vec<String>) {
+    let (result, kept) = format_reporting(text, options, &[]);
     let index = LineIndex::new(text);
-    vec![TextEdit {
+    let messages = kept
+        .into_iter()
+        .map(|kept| {
+            let line = index.line_column(kept.range.start).line;
+            format!("line {line}: {}", kept.reason)
+        })
+        .collect();
+    if result.formatted == text {
+        return (Vec::new(), messages);
+    }
+    let edit = TextEdit {
         range: Range::new(Position::new(0, 0), lsp_end_position(&index, encoding)),
-        new_text: formatted,
-    }]
+        new_text: result.formatted,
+    };
+    (vec![edit], messages)
 }
 
 /// The edits to apply for `textDocument/rangeFormatting`: reformat only the statements the range
@@ -247,6 +264,9 @@ pub fn diagnostics_with_lint_options(
                 .map(|err| make(to_range(err.range()), err.message.clone())),
         )
         .collect();
+    // One mistake tends to raise several errors; the first on a line says enough.
+    let mut line = None;
+    diagnostics.retain(|diagnostic| line.replace(diagnostic.range.start.line) != line);
     diagnostics.extend(lint::diagnostics_with_encoding(
         text,
         options.dialect,

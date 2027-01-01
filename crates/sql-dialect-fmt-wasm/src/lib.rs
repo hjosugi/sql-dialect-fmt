@@ -5,11 +5,11 @@
 //! `sql_dialect_fmt_alloc`; this module owns the last formatted result until the next call or
 //! `sql_dialect_fmt_clear_result`.
 
-use std::{cell::RefCell, mem, ptr, slice, str};
+use std::{cell::RefCell, mem, ops::Range, ptr, slice, str};
 
 use sql_dialect_fmt_config::Config;
 use sql_dialect_fmt_formatter::{
-    format, format_range, format_with_diagnostics, CommaStyle, Dialect, FormatOptions, KeywordCase,
+    format, format_range, format_reporting, CommaStyle, Dialect, FormatOptions, KeywordCase,
     LineEnding, LogicalOperatorNewline, SelectItemLayout,
 };
 
@@ -323,7 +323,8 @@ fn options_v2(
 ///
 /// Returns:
 /// - `0`: the result is the whole document; `sql_dialect_fmt_notes_*` holds why anything was left
-///   unformatted, one `start\tend\tmessage` line per problem.
+///   unformatted, one `start\tend\tkind\tmessage` line per problem, `kind` being `syntax` (the
+///   whole document) or `kept` (that part).
 /// - `1`: invalid UTF-8 or range; no result is stored.
 /// - `2`: a layer is not a valid configuration; the result is the explanation.
 ///
@@ -347,7 +348,7 @@ pub unsafe extern "C" fn sql_dialect_fmt_format_project_v1(
 }
 
 /// The safe core of the project ABI.
-fn format_project(bytes: &[u8], layers: &[u8], range: Option<std::ops::Range<usize>>) -> u32 {
+fn format_project(bytes: &[u8], layers: &[u8], range: Option<Range<usize>>) -> u32 {
     clear_last_result();
     store_notes(String::new());
 
@@ -365,30 +366,31 @@ fn format_project(bytes: &[u8], layers: &[u8], range: Option<std::ops::Range<usi
         }
     }
 
-    let whole = format_with_diagnostics(source, &options);
-    let mut notes: Vec<(usize, usize, String)> = whole
+    let (whole, kept) = format_reporting(source, &options, &[]);
+    // `syntax`: nothing in the document was formatted. `kept`: only that part was left.
+    let mut notes: Vec<(&str, Range<usize>, String)> = whole
         .parse_errors
         .iter()
-        .map(|error| {
-            let range = error.range();
-            (range.start, range.end, error.message.clone())
-        })
+        .map(|error| ("syntax", error.range(), error.message.clone()))
         .collect();
     if notes.is_empty() && whole.formatted == source {
         notes.extend(
             sql_dialect_fmt_lexer::tokenize_for_dialect(source, options.dialect)
                 .errors
                 .iter()
-                .map(|error| {
-                    let range = error.range();
-                    (range.start, range.end, error.message.clone())
-                }),
+                .map(|error| ("syntax", error.range(), error.message.clone())),
         );
     }
+    notes.extend(
+        kept.into_iter()
+            .map(|kept| ("kept", kept.range, kept.reason)),
+    );
     store_notes(
         notes
             .iter()
-            .map(|(start, end, message)| format!("{start}\t{end}\t{message}\n"))
+            .map(|(kind, range, message)| {
+                format!("{}\t{}\t{kind}\t{message}\n", range.start, range.end)
+            })
             .collect(),
     );
 
@@ -407,6 +409,26 @@ fn format_project(bytes: &[u8], layers: &[u8], range: Option<std::ops::Range<usi
     };
     store_last_result(result.into_bytes().into_boxed_slice());
     0
+}
+
+/// The `exclude` patterns of the `sql-dialect-fmt.toml` document at `ptr..ptr + len`, one per line
+/// in the result. Status codes are those of [`sql_dialect_fmt_format_project_v1`].
+///
+/// # Safety
+///
+/// `ptr` must point to `len` initialized bytes in Wasm memory for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn sql_dialect_fmt_exclude_v1(ptr: u32, len: u32) -> u32 {
+    clear_last_result();
+    let Ok(project) = str::from_utf8(slice::from_raw_parts(ptr as *const u8, len as usize)) else {
+        return 1;
+    };
+    let (status, result) = match Config::parse(project) {
+        Ok(config) => (0, config.exclude.join("\n")),
+        Err(error) => (2, error),
+    };
+    store_last_result(result.into_bytes().into_boxed_slice());
+    status
 }
 
 /// Pointer to the notes of the last `sql_dialect_fmt_format_project_v1` call.

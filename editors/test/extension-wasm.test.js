@@ -30,6 +30,12 @@ function vscodeMock(settings = {}) {
     }
   }
 
+  class Position {
+    constructor(line, character) {
+      Object.assign(this, { line, character });
+    }
+  }
+
   class Diagnostic {
     constructor(range, message, severity) {
       Object.assign(this, { range, message, severity });
@@ -39,6 +45,7 @@ function vscodeMock(settings = {}) {
   return {
     api: {
       Diagnostic,
+      Position,
       DiagnosticSeverity: { Warning: 1 },
       Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
       Disposable,
@@ -50,7 +57,7 @@ function vscodeMock(settings = {}) {
       },
       window: {
         createOutputChannel() {
-          return { appendLine() {}, dispose() {} };
+          return { info() {}, warn() {}, error() {}, dispose() {} };
         },
         setStatusBarMessage() {},
         showErrorMessage(message) {
@@ -236,12 +243,22 @@ test("the project file is followed, mistakes are shown, and selections stay whol
   extension.activate(context);
   await waitFor(() => mock.documentProviders.length === 1);
 
-  const open = (text) => ({
+  const open = (text, name = "a.sql") => ({
     languageId: "snowflake-sql",
-    uri: { scheme: "file", fsPath: path.join(project, "models", "a.sql") },
+    uri: { scheme: "file", fsPath: path.join(project, "models", name) },
     getText: () => text,
     offsetAt: (position) => position.offset,
-    positionAt: (offset) => ({ offset, line: text.slice(0, offset).split("\n").length - 1 }),
+    positionAt: (offset) => {
+      const before = text.slice(0, offset).split("\n");
+      return { offset, line: before.length - 1, character: before.at(-1).length };
+    },
+    lineAt: (number) => {
+      const line = text.split("\n")[number];
+      return {
+        firstNonWhitespaceCharacterIndex: line.length - line.trimStart().length,
+        range: { end: { line: number, character: line.length } },
+      };
+    },
   });
   const format = async (text, selection) => {
     const options = { insertSpaces: true, tabSize: 4 };
@@ -268,13 +285,34 @@ test("the project file is followed, mistakes are shown, and selections stay whol
   const typo = "-- é\nupdate t set a = 1 wehre id = 2;\n";
   assert.equal(await format(typo), typo);
   const [notes] = [...mock.problems.values()];
+  assert.equal(notes.length, 1);
   assert.equal(notes[0].range.start.offset, typo.indexOf("wehre"));
+  assert.match(notes[0].message, /^Nothing in this file was formatted: /);
+
+  // A routine body with a mistake: the rest is formatted and the place is shown.
+  const body =
+    "select 1;\ncreate procedure p() returns int language sql as $$\nbegin\n  select max(a from t;\nend;\n$$;\n";
+  assert.notEqual(await format(body), body);
+  const left = [...mock.problems.values()].at(-1);
+  assert.equal(left[0].range.start.line, 3);
+  assert.match(left[0].message, /^Routine body left as written: /);
+
+  // What the command line skips, the editor leaves alone.
+  fs.writeFileSync(config, 'keyword_case = "lower"\nexclude = ["models/*.gen.sql"]\n');
+  const generated = open("SELECT a FROM t;\n", "b.gen.sql");
+  assert.deepEqual(
+    await mock.documentProviders[0].provideDocumentFormattingEdits(generated, {
+      insertSpaces: true,
+      tabSize: 4,
+    }),
+    [],
+  );
 
   fs.writeFileSync(config, "indent_widht = 3\n");
   assert.equal(await format("select 1;\n"), "select 1;\n");
   assert.equal(await format("select 1;\n"), "select 1;\n");
   assert.equal(mock.errors.length, 1, "one popup per mistake");
-  assert.match(mock.errors[0], /sql-dialect-fmt\.toml.*indent_widht/s);
+  assert.match(mock.errors[0], /sql-dialect-fmt\.toml: line 1: unknown key `indent_widht`/);
 
   await extension.deactivate();
   for (const subscription of context.subscriptions) {

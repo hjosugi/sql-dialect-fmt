@@ -92,8 +92,11 @@ function harness() {
         return Promise.resolve(undefined);
       },
       createOutputChannel(_name, options) {
-        const channel = { appendLine: (message) => logs.push(message), dispose() {} };
-        return options?.log ? Object.assign(channel, { info() {}, warn() {}, error() {} }) : channel;
+        const write = (message) => logs.push(message);
+        const channel = { appendLine: write, dispose() {} };
+        return options?.log
+          ? Object.assign(channel, { info: write, warn: write, error: write })
+          : channel;
       },
       showErrorMessage(message) {
         throw new Error(`unexpected VS Code error: ${message}`);
@@ -268,7 +271,7 @@ test("a running server is restarted only when a setting it was given changes", a
     mock.settings["lsp.enabled"] = true;
     extension.activate(context);
     await waitFor(() => mock.clients[0]?.started, "language client did not start");
-    const unset = { useEditorIndentation: false };
+    const unset = { useEditorIndentation: false, preferProjectConfig: true };
     assert.deepEqual(mock.clients[0].initializationOptions, { sqlDialectFmt: unset });
 
     mock.triggerConfigurationChange("lineWidth"); // Changed event, same effective settings.

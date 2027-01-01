@@ -18,8 +18,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { readExplicitSettings, readLayers } = require("./src/config");
-const { ConfigError, formatText, resetWasm } = require("./src/wasm-formatter");
+const { isExplicit, readExplicitSettings, readLayers } = require("./src/config");
+const { isExcluded } = require("./src/exclude");
+const { ConfigError, formatText, readExclude, resetWasm } = require("./src/wasm-formatter");
 
 /** Canonical dialect -> VS Code language id. `.sql` stays `snowflake-sql` (the default). */
 const DIALECT_LANGUAGES = Object.freeze({
@@ -242,7 +243,7 @@ async function startLspClient(context, command) {
     return false;
   }
   lspClient = client;
-  log(`language server started: ${command}`);
+  log(`language server started: ${command}`, "info");
   return true;
 }
 
@@ -314,7 +315,7 @@ function makeErrorHandler(context, languageclient, health) {
       crashTimes.push(Date.now());
       crashTimes = crashTimes.filter((time) => Date.now() - time <= 3 * 60 * 1000);
       if (crashTimes.length <= 4) {
-        log("the language server connection closed; restarting it.");
+        log("the language server connection closed; restarting it.", "info");
         return { action: languageclient.CloseAction.Restart, handled: true };
       }
       return giveUp("The language server keeps crashing");
@@ -339,9 +340,9 @@ async function stopLspClient() {
 /** Settings snapshot forwarded to the server (`initializationOptions`, nested per its schema). */
 function serverSettingsSnapshot() {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  // Other editors leave this unset; say that ours does not override the project by default.
+  // Other editors leave these unset; say that ours follows the project's file.
   const useEditorIndentation = config.get("useEditorIndentation") === true;
-  return { ...readExplicitSettings(config), useEditorIndentation };
+  return { ...readExplicitSettings(config), useEditorIndentation, preferProjectConfig: true };
 }
 
 /** Register the WebAssembly document/range formatters unless they are already registered. */
@@ -414,18 +415,26 @@ function expandHomePath(value) {
   return value;
 }
 
-function log(message) {
-  if (outputChannel) {
-    outputChannel.appendLine(message);
-  }
+function log(message, level = "warn") {
+  outputChannel?.[level]?.(message);
 }
 
-/** The nearest `sql-dialect-fmt.toml` above a file, as the command line would find it. */
+/**
+ * The nearest `sql-dialect-fmt.toml` above a file, as the command line would find it. An untitled
+ * document belongs to the first workspace folder.
+ */
 async function readProjectConfig(uri) {
-  if (uri?.scheme !== "file") {
+  let start = null;
+  if (uri?.scheme === "file") {
+    start = path.dirname(uri.fsPath);
+  } else if (uri?.scheme === "untitled") {
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    start = folder?.scheme === "file" ? folder.fsPath : null;
+  }
+  if (!start) {
     return null;
   }
-  for (let directory = path.dirname(uri.fsPath); ; directory = path.dirname(directory)) {
+  for (let directory = start; ; directory = path.dirname(directory)) {
     const file = path.join(directory, PROJECT_CONFIG_NAME);
     try {
       return { file, text: await fs.promises.readFile(file, "utf8") };
@@ -451,7 +460,20 @@ async function formatWithBundled(context, document, editorOptions, range) {
     const original = document.getText();
     const config = vscode.workspace.getConfiguration(CONFIG_SECTION, document.uri);
     project = await readProjectConfig(document.uri);
-    const layers = readLayers(config, editorOptions, DIALECT_BY_LANGUAGE[document.languageId]);
+    if (project && (await excludedBy(context, project, document.uri))) {
+      problemCollection.delete(document.uri);
+      vscode.window.setStatusBarMessage(
+        "sql-dialect-fmt: not formatted (excluded in sql-dialect-fmt.toml)",
+        8000,
+      );
+      return [];
+    }
+    const layers = readLayers(
+      config,
+      editorOptions,
+      DIALECT_BY_LANGUAGE[document.languageId],
+      project !== null,
+    );
     const result = await formatText(
       context,
       original,
@@ -459,7 +481,7 @@ async function formatWithBundled(context, document, editorOptions, range) {
       range && { start: document.offsetAt(range.start), end: document.offsetAt(range.end) },
     );
     lastConfigError = "";
-    showProblems(document, result.problems);
+    showProblems(document, result.problems, dialectHint(document, config, project));
     if (result.text === original) {
       return [];
     }
@@ -470,6 +492,7 @@ async function formatWithBundled(context, document, editorOptions, range) {
     return [vscode.TextEdit.replace(fullRange, result.text)];
   } catch (error) {
     if (error instanceof ConfigError) {
+      problemCollection.delete(document.uri); // Notes from before the file broke are stale.
       reportConfigError(project, error);
     } else {
       reportError(error);
@@ -478,27 +501,73 @@ async function formatWithBundled(context, document, editorOptions, range) {
   }
 }
 
-/** Underline what kept the formatter from reformatting, so that "nothing happened" has a reason. */
-function showProblems(document, problems) {
-  if (problems.length === 0) {
-    problemCollection.delete(document.uri);
-    return;
+async function excludedBy(context, project, uri) {
+  if (uri?.scheme !== "file") {
+    return false;
   }
-  const diagnostics = problems.map(({ start, end, message }) => {
+  const patterns = await readExclude(context, project.text);
+  const relative = path.relative(path.dirname(project.file), uri.fsPath).split(path.sep);
+  return patterns.length > 0 && isExcluded(patterns, relative.join("/"));
+}
+
+/** For a plain `.sql` file nobody named a dialect for, errors may just mean it is not Snowflake. */
+function dialectHint(document, config, project) {
+  const named = isExplicit(config, "dialect") || /^\s*dialect\s*=/m.test(project?.text ?? "");
+  return document.languageId === "sql" && !named
+    ? ' If this is not Snowflake SQL, set "dialect" in sql-dialect-fmt.toml or in the settings.'
+    : "";
+}
+
+/** Underline what was left as written, so that "nothing happened" has a reason. */
+function showProblems(document, problems, hint) {
+  const diagnostics = [];
+  const lines = new Set();
+  let wholeFile = false;
+  for (const { start, kind, message } of problems) {
+    const from = document.positionAt(start);
+    // One mistake tends to raise several errors; the first on a line says enough.
+    if (lines.has(from.line)) {
+      continue;
+    }
+    lines.add(from.line);
+    let text = message.charAt(0).toUpperCase() + message.slice(1);
+    if (kind === "syntax") {
+      text =
+        `Nothing in this file was formatted: ${message}. Fix it, or put that statement ` +
+        `between "-- fmt: off" and "-- fmt: on" lines.${wholeFile ? "" : hint}`;
+      wholeFile = true;
+    }
     const diagnostic = new vscode.Diagnostic(
-      new vscode.Range(document.positionAt(start), document.positionAt(end)),
-      `Not formatted: ${message}`,
+      underline(document, from),
+      text,
       vscode.DiagnosticSeverity.Warning,
     );
     diagnostic.source = "sql-dialect-fmt";
-    return diagnostic;
-  });
+    diagnostics.push(diagnostic);
+  }
+  if (diagnostics.length === 0) {
+    problemCollection.delete(document.uri);
+    return;
+  }
   problemCollection.set(document.uri, diagnostics);
   const line = diagnostics[0].range.start.line + 1;
+  const others = diagnostics.length - 1;
   vscode.window.setStatusBarMessage(
-    `sql-dialect-fmt: line ${line} not formatted (${problems[0].message})`,
+    wholeFile
+      ? `sql-dialect-fmt: not formatted, syntax error on line ${line}`
+      : `sql-dialect-fmt: line ${line}${others ? ` and ${others} more` : ""} left as written`,
     8000,
   );
+}
+
+/** From `from` to the end of its line: one character is easy to miss, a whole statement too loud. */
+function underline(document, from) {
+  const line = document.lineAt(from.line);
+  const start =
+    from.character < line.range.end.character
+      ? from
+      : new vscode.Position(from.line, line.firstNonWhitespaceCharacterIndex);
+  return new vscode.Range(start, line.range.end);
 }
 
 /** Once per mistake: formatting on save must not pop the same error up every time. */

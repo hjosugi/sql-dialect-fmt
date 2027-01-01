@@ -92,6 +92,12 @@
     "vscode-textmate": "^9.4.1"
   },
   "contributes": {
+    "configurationDefaults": {
+      "[snowflake-sql]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      }
+    },
     "commands": [
       {
         "command": "sqlDialectFmt.openSettings",
@@ -117,6 +123,7 @@
           "order": 1,
           "type": "string",
           "enum": [
+            "",
             "snowflake",
             "databricks",
             "spark",
@@ -137,14 +144,10 @@
             "sqlite",
             "sql",
             "transactsql",
-            "trino",
-            "oracle",
-            "tsql",
-            "postgres",
-            "presto"
+            "trino"
           ],
-          "default": "snowflake",
-          "markdownDescription": "SQL dialect. Leave unset to follow each document's language mode (`.sql` files are Snowflake). `oracle`, `tsql`, `postgres`, and `presto` are other names for `plsql`, `transactsql`, `postgresql`, and `trino`."
+          "default": "",
+          "markdownDescription": "SQL dialect. Empty follows each document's language mode (`.sql` files are Snowflake). For files under a `sql-dialect-fmt.toml`, that file decides the style and the formatting settings here are ignored, except this one when the file names no `dialect`."
         },
         "sqlDialectFmt.lineWidth": {
           "order": 2,

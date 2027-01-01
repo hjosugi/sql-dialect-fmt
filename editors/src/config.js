@@ -90,6 +90,10 @@ function readExplicitSettings(config) {
   const settings = Object.fromEntries(
     Object.entries(options).filter(([key]) => isExplicit(config, key)),
   );
+  // The empty choice follows the file's language, like leaving it unset.
+  if (!String(config.get("dialect") ?? "").trim()) {
+    delete settings.dialect;
+  }
   // The legacy boolean reaches the server as `keywordCase`.
   if (isExplicit(config, "uppercaseKeywords")) {
     settings.keywordCase = options.keywordCase;
@@ -130,16 +134,27 @@ function toToml(settings) {
 }
 
 /**
- * What the bundled formatter layers under (`base`) and over (`user`) the project's
- * `sql-dialect-fmt.toml`, so the editor agrees with the command line unless the user says otherwise.
+ * The configuration layers under (`base`) and over (`user`) the project's `sql-dialect-fmt.toml`.
+ *
+ * With a project file, it decides the style, so the editor writes what the command line and the
+ * rest of the team get; the user's settings only name a dialect the file leaves out. Without one,
+ * the user's settings apply. `useEditorIndentation` is an explicit request to differ, either way.
  */
-function readLayers(config, editorOptions = {}, languageDialect) {
+function readLayers(config, editorOptions = {}, languageDialect, hasProject = false) {
   const explicit = readExplicitSettings(config);
   const tabSize = normalizeInteger(editorOptions.tabSize, null);
-  if (config.get("useEditorIndentation") === true && tabSize) {
-    explicit.indentWidth = tabSize;
+  const indentation =
+    config.get("useEditorIndentation") === true && tabSize ? { indentWidth: tabSize } : {};
+  if (hasProject) {
+    return {
+      base: toToml({ dialect: explicit.dialect ?? languageDialect }),
+      user: toToml(indentation),
+    };
   }
-  return { base: toToml({ dialect: languageDialect }), user: toToml(explicit) };
+  return {
+    base: toToml({ dialect: languageDialect }),
+    user: toToml({ ...explicit, ...indentation }),
+  };
 }
 
 function readFormatterOptions(config) {

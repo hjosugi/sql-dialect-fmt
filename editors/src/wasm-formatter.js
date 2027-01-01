@@ -12,7 +12,8 @@ class ConfigError extends Error {}
  * Format `source` under the configuration `layers` (`{ base, project, user }`, TOML text). With
  * `range` (UTF-16 offsets `{ start, end }`), reformat only the statements it touches.
  *
- * Returns the whole document and, in UTF-16 offsets, why parts of it were left as written.
+ * Returns the whole document and, in UTF-16 offsets, what was left as written: `kind` is `syntax`
+ * (nothing was formatted) or `kept` (only that part).
  */
 async function formatText(context, source, layers, range) {
   const instance = await loadWasm(context);
@@ -56,10 +57,11 @@ async function formatText(context, source, layers, range) {
       .filter(Boolean)
       .slice(0, 100)
       .map((line) => {
-        const [start, end, ...message] = line.split("\t");
+        const [start, end, kind, ...message] = line.split("\t");
         return {
           start: textOffset(Number(start)),
           end: textOffset(Number(end)),
+          kind,
           message: message.join("\t"),
         };
       });
@@ -68,6 +70,31 @@ async function formatText(context, source, layers, range) {
     for (const { ptr, bytes } of buffers) {
       api.sql_dialect_fmt_dealloc(ptr, bytes.length);
     }
+    api.sql_dialect_fmt_clear_result();
+  }
+}
+
+/** The `exclude` patterns of a `sql-dialect-fmt.toml` document. */
+async function readExclude(context, project) {
+  const api = (await loadWasm(context)).exports;
+  const input = new TextEncoder().encode(project);
+  const ptr = api.sql_dialect_fmt_alloc(input.length);
+  try {
+    new Uint8Array(api.memory.buffer, ptr, input.length).set(input);
+    const status = api.sql_dialect_fmt_exclude_v1(ptr, input.length);
+    const result = new TextDecoder().decode(
+      new Uint8Array(
+        api.memory.buffer,
+        api.sql_dialect_fmt_result_ptr(),
+        api.sql_dialect_fmt_result_len(),
+      ),
+    );
+    if (status !== 0) {
+      throw new ConfigError(result.trim());
+    }
+    return result.split("\n").filter(Boolean);
+  } finally {
+    api.sql_dialect_fmt_dealloc(ptr, input.length);
     api.sql_dialect_fmt_clear_result();
   }
 }
@@ -102,6 +129,7 @@ function validateApi(api) {
     "sql_dialect_fmt_alloc",
     "sql_dialect_fmt_dealloc",
     "sql_dialect_fmt_format_project_v1",
+    "sql_dialect_fmt_exclude_v1",
     "sql_dialect_fmt_result_ptr",
     "sql_dialect_fmt_result_len",
     "sql_dialect_fmt_notes_ptr",
@@ -155,4 +183,4 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-module.exports = { ConfigError, formatText, resetWasm };
+module.exports = { ConfigError, formatText, readExclude, resetWasm };

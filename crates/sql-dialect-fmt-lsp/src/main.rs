@@ -19,7 +19,7 @@ use lsp_server::{
 };
 use lsp_types::notification::{
     DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Exit,
-    Notification as _, PublishDiagnostics, ShowMessage,
+    LogMessage, Notification as _, PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
@@ -34,12 +34,13 @@ use lsp_types::{
     DocumentOnTypeFormattingOptions, DocumentOnTypeFormattingParams, DocumentRangeFormattingParams,
     DocumentSymbolOptions, DocumentSymbolParams, DocumentSymbolResponse, FoldingRange,
     FoldingRangeParams, FormattingOptions, Hover, HoverParams, HoverProviderCapability,
-    InitializeParams, MessageType, OneOf, Position, PositionEncodingKind, PublishDiagnosticsParams,
-    Range, SemanticTokens, SemanticTokensDeltaParams, SemanticTokensFullDeltaResult,
-    SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams, SemanticTokensRangeParams,
-    SemanticTokensRangeResult, SemanticTokensServerCapabilities, ServerCapabilities,
-    ShowMessageParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
-    WorkDoneProgressOptions, WorkspaceEdit,
+    InitializeParams, LogMessageParams, MessageType, OneOf, Position, PositionEncodingKind,
+    PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensDeltaParams,
+    SemanticTokensFullDeltaResult, SemanticTokensLegend, SemanticTokensOptions,
+    SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult,
+    SemanticTokensServerCapabilities, ServerCapabilities, ShowMessageParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri, WorkDoneProgressOptions,
+    WorkspaceEdit,
 };
 use serde::Deserialize;
 use sql_dialect_fmt_config::Config;
@@ -49,7 +50,7 @@ use sql_dialect_fmt_formatter::{
 use sql_dialect_fmt_lsp::{
     apply_change_with_encoding, completion_items, completion_items_at, diagnostic_lint_code,
     diagnostics_with_lint_options, document_symbols_with_encoding, folding_ranges,
-    format_edits_with_encoding, format_range_edits_with_encoding, hover_with_encoding,
+    format_edits_reporting, format_range_edits_with_encoding, hover_with_encoding,
     on_type_formatting_edits_with_encoding, semantic_tokens_range_with_dialect,
     semantic_tokens_with_dialect, token_modifiers, token_types, LintOptions,
     PositionEncoding as NegotiatedPositionEncoding,
@@ -101,14 +102,17 @@ const SETTINGS_SECTION_KEYS: [&str; 3] = ["sqlDialectFmt", "sql-dialect-fmt", "s
 ///
 /// Effective [`FormatOptions`] are resolved per request as **formatter defaults → the nearest
 /// `sql-dialect-fmt.toml` for the document → these editor settings**. Editor settings win, mirroring
-/// how the CLI lets explicit flags override the config file. Keeping the editor overlay as a partial
-/// (rather than pre-merged options) is what lets a project's config file layer underneath it.
+/// how the CLI lets explicit flags override the config file, unless the client asks with
+/// `preferProjectConfig` that a project's file decide the style. Keeping the editor overlay as a
+/// partial (rather than pre-merged options) is what lets a project's config file layer underneath it.
 #[derive(Clone, Debug)]
 struct ServerState {
     editor: FormatterSettings,
     position_encoding: NegotiatedPositionEncoding,
     semantic_result_seq: u64,
     reported_config_problem: Option<String>,
+    /// What the last format request left as written, to be logged after its response.
+    left_as_written: Vec<String>,
 }
 
 impl ServerState {
@@ -118,6 +122,7 @@ impl ServerState {
             position_encoding: position_encoding_from_client(params),
             semantic_result_seq: 0,
             reported_config_problem: None,
+            left_as_written: Vec::new(),
         };
         if let Some(settings) = &params.initialization_options {
             state.apply_settings(settings);
@@ -150,15 +155,25 @@ impl ServerState {
     /// → the document's language id (only when no dialect was set explicitly).
     fn effective_options(&self, uri: &Uri, docs: &Docs) -> FormatOptions {
         let mut options = FormatOptions::default();
-        let mut dialect_set = false;
-        if let Some(config) = discover_config(uri) {
-            dialect_set = config.dialect.is_some();
-            config.apply_to(&mut options);
+        let mut dialect_set = self.editor.dialect.is_some();
+        match discover_config(uri) {
+            Some(config) if self.editor.prefer_project_config == Some(true) => {
+                let dialect_only = FormatterSettings {
+                    dialect: self.editor.dialect.clone(),
+                    ..FormatterSettings::default()
+                };
+                apply_editor_format(&mut options, &dialect_only);
+                dialect_set |= config.dialect.is_some();
+                config.apply_to(&mut options);
+            }
+            config => {
+                if let Some(config) = config {
+                    dialect_set |= config.dialect.is_some();
+                    config.apply_to(&mut options);
+                }
+                apply_editor_format(&mut options, &self.editor);
+            }
         }
-        if self.editor.dialect.is_some() {
-            dialect_set = true;
-        }
-        apply_editor_format(&mut options, &self.editor);
         if !dialect_set {
             if let Some(dialect) = docs
                 .get(uri)
@@ -194,6 +209,8 @@ struct FormatterSettings {
     indent_width: Option<usize>,
     #[serde(alias = "use_editor_indentation")]
     use_editor_indentation: Option<bool>,
+    #[serde(alias = "prefer_project_config")]
+    prefer_project_config: Option<bool>,
     #[serde(alias = "uppercase_keywords")]
     uppercase_keywords: Option<bool>,
     #[serde(alias = "keyword_case")]
@@ -260,6 +277,9 @@ impl FormatterSettings {
         }
         if other.use_editor_indentation.is_some() {
             self.use_editor_indentation = other.use_editor_indentation;
+        }
+        if other.prefer_project_config.is_some() {
+            self.prefer_project_config = other.prefer_project_config;
         }
         if other.uppercase_keywords.is_some() {
             self.uppercase_keywords = other.uppercase_keywords;
@@ -674,6 +694,17 @@ fn main_loop(
                 let problem = formatting_config_problem(&request);
                 let response = handle_request(request, &docs, state);
                 connection.sender.send(Message::Response(response))?;
+                for message in state.left_as_written.drain(..) {
+                    connection
+                        .sender
+                        .send(Message::Notification(Notification::new(
+                            LogMessage::METHOD.to_string(),
+                            LogMessageParams {
+                                typ: MessageType::WARNING,
+                                message,
+                            },
+                        )))?;
+                }
                 if let Some(problem) = problem {
                     // Once per mistake: formatting on save must not repeat it every time.
                     if state.reported_config_problem.as_ref() != Some(&problem) {
@@ -803,7 +834,7 @@ fn config_problem(uri: &Uri) -> Option<String> {
 fn formatting(
     params: DocumentFormattingParams,
     docs: &Docs,
-    state: &ServerState,
+    state: &mut ServerState,
 ) -> Vec<lsp_types::TextEdit> {
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
@@ -818,7 +849,10 @@ fn formatting(
         &state.editor,
         &params.text_document.uri,
     );
-    format_edits_with_encoding(&document.text, &options, state.position_encoding)
+    let (edits, left_as_written) =
+        format_edits_reporting(&document.text, &options, state.position_encoding);
+    state.left_as_written = left_as_written;
+    edits
 }
 
 fn range_formatting(
@@ -1191,6 +1225,7 @@ mod tests {
             position_encoding: NegotiatedPositionEncoding::Utf16,
             semantic_result_seq: 0,
             reported_config_problem: None,
+            left_as_written: Vec::new(),
         }
     }
 
@@ -1438,6 +1473,19 @@ mod tests {
         assert_eq!(options.line_width, 120); // editor override
         assert_eq!(options.indent_width, 8); // still from the config file
         assert_eq!(options.dialect, Dialect::Databricks); // still from the config file
+
+        // A client can ask that the project's file decide the style.
+        state.apply_settings(&serde_json::json!({
+            "sqlDialectFmt": { "preferProjectConfig": true, "dialect": "mysql" }
+        }));
+        let options = state.effective_options(&uri, &Docs::new());
+        assert_eq!(options.line_width, 40);
+        assert_eq!(options.dialect, Dialect::Databricks);
+        // Without a file, the editor's settings still apply.
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let options =
+            state.effective_options(&file_uri(&elsewhere.path().join("query.sql")), &Docs::new());
+        assert_eq!(options.line_width, 120);
     }
 
     #[test]

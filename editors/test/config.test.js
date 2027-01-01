@@ -116,3 +116,20 @@ test("the language server is only told what the user set", () => {
     keywordCase: "preserve",
   });
 });
+
+test("with a project file, style settings give way to it", () => {
+  const settings = config({ commaStyle: "leading", dialect: "mysql", lineWidth: 100 });
+  assert.deepEqual(readLayers(settings, { tabSize: 4 }, "snowflake", true), {
+    base: 'dialect = "mysql"',
+    user: "",
+  });
+  // The empty choice means "follow the language", not "Snowflake".
+  assert.deepEqual(readLayers(config({ dialect: "" }), {}, "mysql", false), {
+    base: 'dialect = "mysql"',
+    user: "",
+  });
+  assert.equal(
+    readLayers(config({ useEditorIndentation: true }), { tabSize: 8 }, undefined, true).user,
+    "indent_width = 8",
+  );
+});
