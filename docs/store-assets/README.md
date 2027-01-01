@@ -8,7 +8,7 @@ The shipped Marketplace artwork lives in `editors/images/`:
 - `icon.png`: 256×256 PNG with alpha
 - `syntax-highlighting.png`: 1280×800 PNG
 
-`source/vscode-syntax-demo.html` and `source/tokens.css` are the deterministic source for the
-syntax-highlighting screenshot. They contain only fictional workspace names and demo SQL.
+To retake the screenshot, install the packaged VSIX into a throwaway VS Code profile, open a
+formatted demo `.sql` file with fictional names, and capture the window at 1280×800.
 
 Run `python3 scripts/check-store-assets.py` to validate dimensions, alpha, and package references.
