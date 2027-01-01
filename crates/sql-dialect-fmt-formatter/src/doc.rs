@@ -770,7 +770,9 @@ fn finalize(raw: String) -> String {
     let mut started = false;
     let mut pending_blanks = 0usize;
     for line in raw.lines() {
-        let line = line.trim_end_matches([' ', '\t']);
+        // `\r` too: `lines` takes only one, and a doubled one would then shrink on every run. Inside
+        // a quoted token the output check sees the change and keeps the source.
+        let line = line.trim_end_matches([' ', '\t', '\r']);
         if line.is_empty() {
             if started {
                 pending_blanks += 1;

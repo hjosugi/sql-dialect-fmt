@@ -235,3 +235,13 @@ fn a_long_query_in_parentheses_is_laid_out_wherever_it_sits() {
     let odd = "BEGIN\n  LET y := (SELECT 1 !! 2);\nEND;\n";
     assert_eq!(format(odd, &options), odd);
 }
+
+#[test]
+fn doubled_carriage_returns_settle_in_one_run() {
+    let options = FormatOptions::default();
+    let once = format("/* a\r\r\r\nb */\r\nselect 1;\r\n", &options);
+    assert_eq!(once, "/* a\r\nb */\r\nSELECT\r\n  1;\r\n");
+    assert_eq!(format(&once, &options), once);
+    let literal = "select 'c\r\r\nd' from   t;\r\n";
+    assert_eq!(format(literal, &options), literal);
+}
