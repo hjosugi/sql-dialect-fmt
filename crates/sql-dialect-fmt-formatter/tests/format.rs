@@ -2011,3 +2011,20 @@ fn a_block_comment_moves_as_a_whole() {
     );
     assert_eq!(fmt(&formatted), formatted);
 }
+
+#[test]
+fn fmt_off_inside_a_statement_keeps_that_statement_only() {
+    let kept = "with a as (\n-- fmt: off\n  select   1,2\n-- fmt: on\n) select * from a;\n";
+    let source = format!("select   1;\n{kept}select   3;\n");
+    let formatted = fmt(&source);
+    assert_eq!(formatted, format!("SELECT 1;\n{kept}SELECT 3;\n"));
+    assert_eq!(fmt(&formatted), formatted);
+    // Two statements on a line around the protected one.
+    let source = "select 1; select a,\n-- fmt: off\n   b\n-- fmt: on\n; select   2;\n";
+    let formatted = fmt(source);
+    assert_eq!(
+        formatted,
+        "SELECT 1;\nselect a,\n-- fmt: off\n   b\n-- fmt: on\n;\nSELECT 2;\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}

@@ -607,6 +607,35 @@ fn format_directive_regions(
     placeholders: Placeholders<'_>,
 ) -> Option<FormatResult> {
     let regions = directive_regions(source)?;
+    let mark = kept::mark();
+    let result = format_regions(source, options, placeholders, &regions);
+    if result.parse_errors.is_empty() {
+        return Some(result);
+    }
+    // A `fmt: off` inside a statement can leave pieces that do not parse on their own. Keep that
+    // whole statement instead, and format the others.
+    let widened = widen_to_statements(source, options, placeholders, &regions);
+    if widened.is_empty() {
+        return Some(result);
+    }
+    kept::forget_since(mark);
+    for range in &widened.statements {
+        kept::report(range.0..range.1, kept::OFF_INSIDE_STATEMENT);
+    }
+    Some(format_regions(
+        source,
+        options,
+        placeholders,
+        &widened.regions,
+    ))
+}
+
+fn format_regions(
+    source: &str,
+    options: &FormatOptions,
+    placeholders: Placeholders<'_>,
+    regions: &[FormatRegion],
+) -> FormatResult {
     let mut formatted = String::new();
     let mut parse_errors = Vec::new();
     let terminable = terminable_from(source, options, placeholders);
@@ -632,6 +661,10 @@ fn format_directive_regions(
                     formatted.push('\n');
                 }
             } else {
+                // A widened protected block can end in the middle of a line.
+                if after_block && !formatted.ends_with('\n') {
+                    formatted.push('\n');
+                }
                 if after_block && head.contains('\n') {
                     formatted.push('\n');
                 }
@@ -650,10 +683,10 @@ fn format_directive_regions(
         error.line_column = Some(index.line_column(error.offset));
     }
     let formatted = output::apply_line_ending(&formatted, source, options.line_ending);
-    Some(FormatResult {
+    FormatResult {
         formatted,
         parse_errors,
-    })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -737,6 +770,128 @@ fn directive_regions(source: &str) -> Option<Vec<FormatRegion>> {
         });
     }
     saw_directive.then_some(regions)
+}
+
+/// Protected regions moved out to whole statements.
+struct Widened {
+    regions: Vec<FormatRegion>,
+    /// The statements that are kept for that.
+    statements: Vec<(usize, usize)>,
+}
+
+impl Widened {
+    /// Whether no edge fell inside a statement, or the file does not parse.
+    fn is_empty(&self) -> bool {
+        self.statements.is_empty()
+    }
+}
+
+/// Move the edges of protected regions that fall inside a statement out to where the statement
+/// begins and ends.
+fn widen_to_statements(
+    source: &str,
+    options: &FormatOptions,
+    placeholders: Placeholders<'_>,
+    regions: &[FormatRegion],
+) -> Widened {
+    let mut result = Widened {
+        regions: Vec::new(),
+        statements: Vec::new(),
+    };
+    let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
+        source,
+        sql_dialect_fmt_lexer::LexOptions::default()
+            .with_dialect(options.dialect)
+            .with_param_types(options.param_types)
+            .with_custom_placeholders(placeholders),
+    );
+    if !lexed.errors.is_empty() {
+        return result;
+    }
+    let parse = sql_dialect_fmt_parser::parse_lexed(source, options.dialect, lexed);
+    if !parse.errors().is_empty() {
+        return result;
+    }
+    // Each statement, from its first word to its last one or its `;`.
+    let statements: Vec<(usize, usize)> = parse
+        .syntax()
+        .children()
+        .filter_map(|statement| {
+            let mut words = statement
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia());
+            let first = words.next()?;
+            let last = words.last().unwrap_or_else(|| first.clone());
+            let semicolon = std::iter::successors(last.next_token(), |token| token.next_token())
+                .find(|token| !token.kind().is_trivia())
+                .filter(|token| token.kind() == sql_dialect_fmt_syntax::SyntaxKind::SEMICOLON);
+            Some((
+                usize::from(first.text_range().start()),
+                usize::from(semicolon.unwrap_or(last).text_range().end()),
+            ))
+        })
+        .collect();
+    let cut = |edge: usize| {
+        statements
+            .iter()
+            .position(|&(from, to)| from < edge && edge < to)
+    };
+
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    for region in regions.iter().filter(|region| !region.enabled) {
+        let (mut start, mut end) = (region.start, region.end);
+        if let Some(index) = cut(start) {
+            // From the start of the line, unless another statement is on it.
+            let from = statements[index].0;
+            let line = source[..from].rfind('\n').map_or(0, |newline| newline + 1);
+            let taken = index
+                .checked_sub(1)
+                .map_or(0, |before| statements[before].1);
+            start = if taken > line { from } else { line };
+            result.statements.push(statements[index]);
+        }
+        if let Some(index) = cut(end) {
+            let to = statements[index].1;
+            let line = source[to..]
+                .find('\n')
+                .map_or(source.len(), |newline| to + newline + 1);
+            let taken = statements
+                .get(index + 1)
+                .map_or(source.len(), |&(from, _)| from);
+            end = if taken < line { to } else { line };
+            result.statements.push(statements[index]);
+        }
+        match protected.last_mut() {
+            Some(previous) if start <= previous.1 => previous.1 = previous.1.max(end),
+            _ => protected.push((start, end)),
+        }
+    }
+    result.statements.dedup();
+    let mut done = 0;
+    for (start, end) in protected {
+        if done < start {
+            result.regions.push(FormatRegion {
+                start: done,
+                end: start,
+                enabled: true,
+            });
+        }
+        result.regions.push(FormatRegion {
+            start,
+            end,
+            enabled: false,
+        });
+        done = end;
+    }
+    if done < source.len() {
+        result.regions.push(FormatRegion {
+            start: done,
+            end: source.len(),
+            enabled: true,
+        });
+    }
+    result
 }
 
 #[derive(Clone, Copy)]

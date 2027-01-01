@@ -62,5 +62,7 @@ pub(crate) fn shift_since(mark: usize, offset: usize) {
 
 pub(crate) const COMMENT_HAS_NO_PLACE: &str =
     "left as written: the layout has no place for a comment in this statement";
+pub(crate) const OFF_INSIDE_STATEMENT: &str =
+    "left as written: a `fmt: off` or `fmt: on` line inside a statement keeps all of it as written";
 pub(crate) const REJECTED: &str =
     "left as written: the safety check rejected the formatter's result; please report this SQL";
