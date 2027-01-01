@@ -22,6 +22,8 @@ Snowflake/Databricks).
 
 Formatting is mechanically **lossless and idempotent**. Inputs that cannot be parsed pass through
 unchanged, significant tokens and comments are preserved, and `format(format(x)) == format(x)`.
+Whatever is left as written is named with its line and the reason, so a file never looks formatted
+when part of it was skipped.
 
 ## Install
 
@@ -105,7 +107,7 @@ WebAssembly and formats entirely on your machine.
 
 Then press <kbd>F5</kbd> in `editors/` (or install the packaged VSIX) and run **Format Document** on
 a `.sql` file. Formatting honors keyword case, vertical/automatic SELECT layout, leading/trailing
-commas, line width, and line endings, and follows the nearest `sql-dialect-fmt.toml`.
+commas, line width, and line endings; under a `sql-dialect-fmt.toml`, that file decides them.
 
 ## Development
 
@@ -168,8 +170,7 @@ round-trips verbatim.
 The workspace also includes an LSP server, semantic tokens, hover text, a CLI, and VS Code
 packaging. Tree-sitter sources remain in the repository but are paused outside the active workspace
 and CI. The LSP server discovers and applies the same
-`sql-dialect-fmt.toml` as the CLI (with editor settings layered on top), so an editor formats
-consistently with CI. The headline formatter feature is **magic trailing comma**. See
+`sql-dialect-fmt.toml` as the CLI, so an editor formats consistently with CI. The headline formatter feature is **magic trailing comma**. See
 [ROADMAP.md](ROADMAP.md) for the detailed coverage map.
 
 ## Crates

@@ -10,7 +10,7 @@
 
 Snowflake SQL と Databricks SQL を中核とする、Rust 製のフォーマッタ＋シンタックスハイライタ。`gofmt` / Prettier / Biome 流の opinionated な整形を目指します。字句解析とハイライトは [`sql-formatter`](https://github.com/sql-formatter-org/sql-formatter) の言語一覧を手本に、BigQuery / ClickHouse / DB2 / DB2 for i / DuckDB / Hive / MariaDB / MySQL / TiDB / N1QL / Oracle PL/SQL / PostgreSQL / Redshift / SingleStoreDB / Spark / SQLite / Transact-SQL / Trino / 標準 SQL を含む 21 方言に方言別ルールで対応します（深い整形品質は Snowflake/Databricks を先行）。
 
-整形は **無破壊・べき等** を機械的に保証します（パースできない入力は無変更で素通し、整形しても有意トークンとコメントは保存、`format(format(x)) == format(x)`）。
+整形は **無破壊・べき等** を機械的に保証します（パースできない入力は無変更で素通し、整形しても有意トークンとコメントは保存、`format(format(x)) == format(x)`）。書いたまま残した箇所は行と理由を必ず知らせるので、一部を飛ばしたファイルが整形済みに見えることはありません。
 
 ## インストール
 

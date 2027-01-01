@@ -8,16 +8,20 @@ touches every row.
 
 - Never cuts a statement in two, and never moves a comment off its line or repeats it. No `;` is
   added between statements, to SQL function bodies, or to dbt/Jinja templates.
-- Follows the nearest `sql-dialect-fmt.toml`. `sqlDialectFmt.useEditorIndentation` is now off by
-  default, so the editor indents like the command line.
-- What is left as written is underlined with the reason. **Format Selection** reformats whole
-  statements.
+- The nearest `sql-dialect-fmt.toml` decides the style, as on the command line, including
+  `exclude`. The extension's formatting settings are ignored under it, and
+  `sqlDialectFmt.useEditorIndentation` is now off by default.
+- What is left as written is underlined with the reason and listed in **Problems**. **Format
+  Selection** reformats whole statements.
+- Long routine headers and option lists break one per line, and comments stay put around `AND`,
+  blocks, brackets and leading commas.
 - `SELECT ... INTO` in Snowflake Scripting, `!set` and `&variable` in SnowSQL scripts, and
   `JOIN ... USING` edge cases are handled; `RETURN :x` keeps its space; window functions wrap
   inside `OVER (...)`.
 - Formatting no longer removes blank lines between statements or after a header comment.
 - A document's language mode picks the dialect again when `sqlDialectFmt.dialect` is unset.
-- `#` comments in MySQL-family files and backtick names are highlighted.
+- `#` comments in MySQL-family files, backtick names and SnowSQL command lines are highlighted.
+- The settings are split into formatting and language server.
 - Language server: completion keeps the names in the file and the case you type, the outline lists
   `WITH` names, and it starts without popups; a server that cannot start is reported once.
 

@@ -18,7 +18,12 @@ The published crates share a single workspace version (see `RELEASING.md`).
   into one over every row. A `;` is now required before anything that is not a statement keyword,
   the output check compares statement boundaries (also inside routine bodies), and `;` is never
   added between statements, to SQL function bodies, to selections, or to Jinja / dbt templates.
-- Comments stay on the line they were written on and are no longer merged, repeated, or dropped.
+- Comments stay on the line they were written on and are no longer merged, repeated, or dropped,
+  including before `AND`/`OR`, after a `;` inside a block, before a `;`, beside brackets, above
+  leading commas, and under a commented clause.
+- A line ending in spaces inside a string or another multi-line value no longer leaves the whole
+  statement unformatted.
+- Leading commas: `CASE`, `MERGE ... SET`, and other items that span lines stay aligned.
 - A blank line after a header or section comment survives.
 - `JOIN ... USING` without `(` no longer panics the parser.
 - `RETURN :x` and `INTO :x` keep the space before the bind variable.
@@ -34,19 +39,33 @@ The published crates share a single workspace version (see `RELEASING.md`).
 ### Added
 
 - `SELECT ... INTO <targets>` in Snowflake Scripting.
+- Anything left as written is reported: the CLI prints `path:line:col: reason`, counts files left
+  unformatted because of syntax errors, and suggests `-- fmt: off`; the LSP server logs it; the
+  Wasm notes carry it with a kind.
+- `format_reporting` and `Kept` in the formatter crate, and `sql_dialect_fmt_exclude_v1` in Wasm.
 - SnowSQL `!set` (and other client commands) and `&name` / `&{name}` substitutions.
 - VS Code: the bundled formatter follows `sql-dialect-fmt.toml` and shows why anything was left
   unformatted.
 - Language server: completion offers the names in the file in the typed case; the outline lists
   common table expressions.
-- `#` comments in MySQL-family highlighting, and backtick identifiers.
+- `#` comments in MySQL-family highlighting, backtick identifiers, and SnowSQL command lines.
+- VS Code: `exclude` from the project file applies in the editor, and an untitled file uses the
+  workspace's project file.
 
 ### Changed
 
 - `editor.tabSize` no longer overrides the project file or `sqlDialectFmt.indentWidth` unless
   `sqlDialectFmt.useEditorIndentation` is turned on (it is now off by default). The language server
   does the same for clients that do not say.
-- A broken `sql-dialect-fmt.toml` is reported instead of formatting with the defaults.
+- VS Code: under a `sql-dialect-fmt.toml`, that file decides the style, as on the command line.
+  The extension's formatting settings are ignored there, except `dialect` when the file names none
+  and `useEditorIndentation`.
+- VS Code: `sqlDialectFmt.dialect` defaults to empty (follow the language mode), Snowflake files
+  default to a tab size of 2, and the settings are split into formatting and language server.
+- A broken `sql-dialect-fmt.toml` is reported instead of formatting with the defaults, with the
+  line and a suggestion for a mistyped key.
+- A routine header or a parenthesized option list that does not fit on one line puts one clause or
+  option on each line.
 - A window function keeps its arguments on one line and wraps inside `OVER (...)`.
 - `SELECT *` and `ORDER BY` ordinal are information, not warnings.
 - Parsing is about three times faster; formatting is faster than 1.29.2.
