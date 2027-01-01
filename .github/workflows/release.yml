@@ -182,7 +182,9 @@ jobs:
             setup_cross: true
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            setup_cross: false
+            # Without this the upload action falls back to `cross`, whose own build warns
+            # (a yanked dependency, a newer rustc than the host's).
+            setup_cross: true
     steps:
       # The `release` job has already created the tag by this point (on a
       # dispatch it is created at the run's commit), so both trigger types can
