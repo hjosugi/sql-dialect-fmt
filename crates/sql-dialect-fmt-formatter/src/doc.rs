@@ -444,7 +444,7 @@ fn has_forced_break(doc: &Doc) -> bool {
 /// is actually taken (a hard line, or a soft line in an already-broken group).
 /// The width `doc` occupies when rendered flat (all soft lines collapsed). Cached per-node widths
 /// make this a cheap tree sum; it backs a width-bounded group's flat/break decision.
-fn flat_width(doc: &Doc) -> usize {
+pub(crate) fn flat_width(doc: &Doc) -> usize {
     match doc {
         Doc::Text(_, width) | Doc::SourceCodeSlice(_, width) => *width,
         Doc::Concat(parts) => parts.iter().map(flat_width).sum(),

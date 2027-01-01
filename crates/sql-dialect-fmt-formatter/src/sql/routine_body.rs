@@ -108,6 +108,7 @@ const ROUTINE_HEADER_WORDS: &[&str] = &[
     "artifact_repository",
     "called",
     "caller",
+    "comment",
     "copy",
     "external_access_integrations",
     "handler",

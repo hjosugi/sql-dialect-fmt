@@ -903,7 +903,7 @@ fn python_routine_body_is_formatted_when_supported() {
     let py_out = fmt(py);
     assert_eq!(
         py_out,
-        "CREATE PROCEDURE py_p () RETURNS string LANGUAGE PYTHON RUNTIME_VERSION = '3.12' PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main' AS $$\ndef main(session):\n    return \"ok\"\n$$;\n"
+        "CREATE PROCEDURE py_p ()\nRETURNS string\nLANGUAGE PYTHON\nRUNTIME_VERSION = '3.12'\nPACKAGES = ('snowflake-snowpark-python')\nHANDLER = 'main'\nAS $$\ndef main(session):\n    return \"ok\"\n$$;\n"
     );
     assert_eq!(fmt(&py_out), py_out);
 }
@@ -933,7 +933,7 @@ fn java_and_scala_routine_bodies_are_formatted_when_supported() {
     let java_table_out = fmt(java_table);
     assert_eq!(
         java_table_out,
-        "CREATE OR REPLACE PROCEDURE java_tabular () RETURNS TABLE (id number, name string) LANGUAGE JAVA RUNTIME_VERSION = '17' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'Proc.run' TARGET_PATH = '@stage/proc.jar' AS $$\nclass Proc {\n    public static com.snowflake.snowpark_java.DataFrame run(com.snowflake.snowpark_java.Session session) {\n        return session.table(\"T\");\n    }\n}\n$$;\n"
+        "CREATE OR REPLACE PROCEDURE java_tabular ()\nRETURNS TABLE (id number, name string)\nLANGUAGE JAVA\nRUNTIME_VERSION = '17'\nPACKAGES = ('com.snowflake:snowpark:latest')\nHANDLER = 'Proc.run'\nTARGET_PATH = '@stage/proc.jar'\nAS $$\nclass Proc {\n    public static com.snowflake.snowpark_java.DataFrame run(com.snowflake.snowpark_java.Session session) {\n        return session.table(\"T\");\n    }\n}\n$$;\n"
     );
     assert_eq!(fmt(&java_table_out), java_table_out);
 
@@ -941,7 +941,7 @@ fn java_and_scala_routine_bodies_are_formatted_when_supported() {
     let scala_out = fmt(scala);
     assert_eq!(
         scala_out,
-        "CREATE PROCEDURE scala_p () RETURNS string LANGUAGE SCALA RUNTIME_VERSION = '2.12' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'Main.run' AS $$\nclass Main {\n    def run(session: com.snowflake.snowpark.Session): String = \"ok\"\n}\n$$;\n"
+        "CREATE PROCEDURE scala_p ()\nRETURNS string\nLANGUAGE SCALA\nRUNTIME_VERSION = '2.12'\nPACKAGES = ('com.snowflake:snowpark:latest')\nHANDLER = 'Main.run'\nAS $$\nclass Main {\n    def run(session: com.snowflake.snowpark.Session): String = \"ok\"\n}\n$$;\n"
     );
     assert_eq!(fmt(&scala_out), scala_out);
 }

@@ -5,7 +5,7 @@ use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
 use crate::doc::{
-    concat, empty, group, hard_line, indent, join, line, soft_line, space, text, Doc,
+    concat, empty, flat_width, group, hard_line, indent, join, line, soft_line, space, text, Doc,
 };
 
 use super::expr::{bracketed, hard_item_sep, item_sep, join_items, paren_list_has_trailing_comma};
@@ -54,6 +54,10 @@ impl Lowerer {
     fn lower_create_routine(&mut self, node: &SyntaxNode) -> Doc {
         let body_language = routine_body_language(node).unwrap_or(RoutineBodyLanguage::Sql);
         let mut parts = Vec::new();
+        // Where the clauses after the signature start in `parts`, and where their body starts.
+        let mut clauses = None;
+        let mut breaks = Vec::new();
+        let mut body_start = None;
         let mut prev_sig = None;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
@@ -61,6 +65,7 @@ impl Lowerer {
                     continue;
                 }
                 if matches!(token.kind(), DOLLAR_STRING | STRING) && prev_sig == Some(AS_KW) {
+                    body_start.get_or_insert(parts.len());
                     let formatted = format_embedded_body_token(token, body_language, self.ctx);
                     if let Some(formatted) = formatted {
                         parts.push(self.token_rendered(token, rendered_source(formatted)));
@@ -71,15 +76,48 @@ impl Lowerer {
                 if token.kind() == L_PAREN && prev_sig == Some(TABLE_KW) {
                     parts.push(space());
                 }
+                // `EXECUTE AS` is one clause.
+                let after_execute = token.text().eq_ignore_ascii_case("as")
+                    && previous_word(token)
+                        .is_some_and(|word| word.eq_ignore_ascii_case("execute"));
+                if clauses.is_some()
+                    && body_start.is_none()
+                    && !after_execute
+                    && starts_routine_clause(token)
+                {
+                    breaks.push(parts.len());
+                    parts.push(space());
+                    self.reset();
+                }
                 parts.push(self.token_cased(token, is_routine_header_word(token)));
                 prev_sig = Some(token.kind());
             } else if let Some(node) = child.as_node() {
                 if node.kind() == BLOCK_STMT {
+                    body_start.get_or_insert(parts.len());
                     parts.push(hard_line());
+                    self.reset();
+                }
+                if matches!(
+                    node.kind(),
+                    ROUTINE_RETURNS_CLAUSE | ROUTINE_LANGUAGE_CLAUSE
+                ) && body_start.is_none()
+                {
+                    clauses.get_or_insert(parts.len());
+                    breaks.push(parts.len());
+                    parts.push(space());
                     self.reset();
                 }
                 parts.push(self.lower_node(node));
                 prev_sig = None;
+            }
+        }
+        // Clauses too long to share one line get one each.
+        if let Some(start) = clauses {
+            let end = body_start.unwrap_or(parts.len()).max(start);
+            if flat_width(&concat(parts[start..end].to_vec())) >= self.ctx.line_width {
+                for index in breaks {
+                    parts[index] = hard_line();
+                }
             }
         }
         concat(parts)
@@ -531,4 +569,36 @@ fn comma_separates_properties(token: &SyntaxToken) -> bool {
         };
     }
     false
+}
+
+/// Whether `token` opens a clause of a routine header (`EXECUTE AS CALLER`, `COMMENT = ...`, `AS`).
+fn starts_routine_clause(token: &SyntaxToken) -> bool {
+    const STARTS: &[&str] = &[
+        "artifact_repository",
+        "as",
+        "called",
+        "comment",
+        "copy",
+        "execute",
+        "external_access_integrations",
+        "handler",
+        "immutable",
+        "imports",
+        "memoizable",
+        "packages",
+        "runtime_version",
+        "secrets",
+        "strict",
+        "target_path",
+        "volatile",
+    ];
+    STARTS
+        .iter()
+        .any(|word| token.text().eq_ignore_ascii_case(word))
+}
+
+fn previous_word(token: &SyntaxToken) -> Option<String> {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .find(|token| !token.kind().is_trivia())
+        .map(|token| token.text().to_string())
 }
