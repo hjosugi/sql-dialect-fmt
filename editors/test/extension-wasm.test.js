@@ -15,6 +15,7 @@ function vscodeMock(settings = {}) {
   const documentProviders = [];
   const problems = new Map();
   const errors = [];
+  const statuses = [];
   const rangeProviders = [];
   const changeListeners = [];
   const saveListeners = [];
@@ -61,7 +62,7 @@ function vscodeMock(settings = {}) {
         createOutputChannel() {
           return { info() {}, warn() {}, error() {}, dispose() {} };
         },
-        setStatusBarMessage() {},
+        setStatusBarMessage: (message) => statuses.push(message),
         showErrorMessage(message) {
           errors.push(message);
         },
@@ -111,6 +112,7 @@ function vscodeMock(settings = {}) {
     rangeProviders,
     problems,
     errors,
+    statuses,
     changeListeners,
     saveListeners,
   };
@@ -305,10 +307,20 @@ test("the project file is followed, mistakes are shown, and selections stay whol
   // A routine body with a mistake: the rest is formatted and the place is shown.
   const body =
     "select 1;\ncreate procedure p() returns int language sql as $$\nbegin\n  select max(a from t;\nend;\n$$;\n";
-  assert.notEqual(await format(body), body);
+  const formattedBody = await format(body);
+  assert.notEqual(formattedBody, body);
+  const lineOfTypo = (text) =>
+    text.split("\n").findIndex((line) => line.includes("select max(a from t")) + 1;
   const left = [...mock.problems.values()].at(-1);
   assert.equal(left[0].range.start.line, 3);
   assert.match(left[0].message, /^Routine body left as written: /);
+  // The status bar names the line as it is once the edit is applied.
+  assert.equal(mock.statuses.at(-1), `sql-dialect-fmt: line ${lineOfTypo(formattedBody)} left as written`);
+  assert.equal(lineOfTypo(formattedBody), 5);
+  const header = body.replace("returns int language sql", "returns int language sql execute as caller");
+  const moved = await format(`select a,b,c from some_rather_long_table_name where a = 1;\n${header}`);
+  assert.ok(lineOfTypo(moved) > 5, moved);
+  assert.equal(mock.statuses.at(-1), `sql-dialect-fmt: line ${lineOfTypo(moved)} left as written`);
 
   // What the command line skips, the editor leaves alone.
   fs.writeFileSync(config, 'keyword_case = "lower"\nexclude = ["models/*.gen.sql"]\n');

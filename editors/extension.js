@@ -524,17 +524,18 @@ async function runBundled(context, document, editorOptions, range, found) {
     DIALECT_BY_LANGUAGE[document.languageId],
     project !== null,
   );
+  const input = { ...layers, project: project?.text ?? "" };
   const result = await formatText(
     context,
     original,
-    { ...layers, project: project?.text ?? "" },
+    input,
     range && { start: document.offsetAt(range.start), end: document.offsetAt(range.end) },
   );
   if (project) {
     problemCollection.delete(vscode.Uri.file(project.file)); // It reads now.
   }
   lastConfigError = "";
-  return { original, result, hint: dialectHint(document, config, project) };
+  return { original, result, input, hint: dialectHint(document, config, project) };
 }
 
 /**
@@ -554,9 +555,17 @@ async function formatWithBundled(context, document, editorOptions, range) {
       );
       return [];
     }
-    const { original, result, hint } = run;
-    announce(showProblems(document, result.problems, hint));
-    if (result.text === original) {
+    const { original, result, input, hint } = run;
+    showProblems(document, result.problems, hint);
+    const changed = result.text !== original;
+    if (result.problems.length > 0) {
+      // Name the lines of the text the edit leaves: that is what is on screen by then.
+      announce(
+        result.text,
+        changed ? (await formatText(context, result.text, input)).problems : result.problems,
+      );
+    }
+    if (!changed) {
       return [];
     }
     const fullRange = new vscode.Range(
@@ -619,10 +628,7 @@ function dialectHint(document, config, project) {
     : "";
 }
 
-/**
- * Underline what was left as written, so that "nothing happened" has a reason. Returns what is
- * underlined.
- */
+/** Underline what was left as written, so that "nothing happened" has a reason. */
 function showProblems(document, problems, hint) {
   const diagnostics = [];
   const lines = new Set();
@@ -656,18 +662,18 @@ function showProblems(document, problems, hint) {
   } else {
     problemCollection.set(document.uri, diagnostics);
   }
-  return { diagnostics, wholeFile };
 }
 
 /** Say in the status bar what a formatting run left. */
-function announce({ diagnostics, wholeFile }) {
-  if (diagnostics.length === 0) {
+function announce(text, problems) {
+  const lines = [...new Set(problems.map(({ start }) => text.slice(0, start).split("\n").length))];
+  if (lines.length === 0) {
     return;
   }
-  const line = diagnostics[0].range.start.line + 1;
-  const others = diagnostics.length - 1;
+  const line = lines[0];
+  const others = lines.length - 1;
   vscode.window.setStatusBarMessage(
-    wholeFile
+    problems.some(({ kind }) => kind === "syntax")
       ? `sql-dialect-fmt: not formatted, syntax error on line ${line}`
       : `sql-dialect-fmt: line ${line}${others ? ` and ${others} more` : ""} left as written`,
     8000,
