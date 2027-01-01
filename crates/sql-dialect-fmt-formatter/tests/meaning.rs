@@ -390,7 +390,7 @@ fn a_comment_by_a_stage_path_or_a_subquery_bracket_stays_there() {
 fn a_second_comment_with_no_room_by_the_semicolon_is_stable() {
     assert_eq!(
         stable("begin\n  return 0 -- a\n; /* b */\nexception\n  when other then raise;\nend;\n"),
-        "BEGIN\n  RETURN 0; -- a\n/* b */\nEXCEPTION\n  WHEN other THEN\n    raise;\nEND;\n"
+        "BEGIN\n  RETURN 0; -- a\n/* b */\nEXCEPTION\n  WHEN OTHER THEN\n    RAISE;\nEND;\n"
     );
 }
 

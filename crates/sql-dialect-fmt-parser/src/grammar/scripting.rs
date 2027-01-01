@@ -74,13 +74,20 @@ fn declare_section(p: &mut Parser) {
 fn declare_item(p: &mut Parser) {
     let m = p.start();
     let mut first = true;
+    // Where a value starts: `ASYNC (...)` is a word there, not a name.
+    let mut value = false;
     while !p.at(SEMICOLON) && !p.at(BEGIN_KW) && !p.at_eof() {
         // `<name> [<type>] DEFAULT <expr>` / cursor `… FOR <query>`: up-case the `DEFAULT` value
         // word (not reserved — `default` is a common identifier, so never the declared name in the
         // first position) and keep the rest verbatim.
         if !first && p.nth_contextual(0, ContextualKeyword::Default) {
             p.bump_as(CONTEXTUAL_KEYWORD);
+            value = true;
+        } else if value && at_async(p) {
+            p.bump_as(CONTEXTUAL_KEYWORD);
+            value = false;
         } else {
+            value = p.at(ASSIGN);
             p.bump_any();
         }
         first = false;
@@ -131,12 +138,32 @@ fn block_statement(p: &mut Parser) {
     }
 }
 
+fn at_async(p: &Parser) -> bool {
+    p.nth_contextual(0, ContextualKeyword::Async) && p.nth_at(1, L_PAREN)
+}
+
+/// The words that start a statement of their own.
+const SCRIPT_WORDS: &[ContextualKeyword] = &[
+    ContextualKeyword::Break,
+    ContextualKeyword::Continue,
+    ContextualKeyword::Open,
+    ContextualKeyword::Close,
+    ContextualKeyword::Exit,
+    ContextualKeyword::Leave,
+    ContextualKeyword::Iterate,
+    ContextualKeyword::Raise,
+    ContextualKeyword::Await,
+    ContextualKeyword::Cancel,
+];
+
 /// A lenient scripting statement: consume tokens up to (but not including) the terminating `;`. Every
 /// Snowflake Scripting statement ends with `;`, so this captures the whole statement — including an
 /// expression `CASE … END` on the right of a `LET`/assignment — without mis-splitting.
 fn simple_script_stmt(p: &mut Parser, node: SyntaxKind) {
     let m = p.start();
     let mut first = true;
+    // Where a value starts: `ASYNC (...)` is a word there, not a name.
+    let mut value = true;
     while !p.at(SEMICOLON) && !p.at_eof() {
         // A query in parentheses gets a node of its own, so it is laid out like any other.
         if super::query::at_subquery(p)
@@ -145,6 +172,7 @@ fn simple_script_stmt(p: &mut Parser, node: SyntaxKind) {
             })
         {
             first = false;
+            value = false;
             continue;
         }
         // Up-case the scripting structural words that are not reserved, but only in a position where
@@ -152,14 +180,17 @@ fn simple_script_stmt(p: &mut Parser, node: SyntaxKind) {
         // alone. `DEFAULT` introduces a value and never starts a statement; `BREAK`/`CONTINUE` are
         // whole statements (the only/first token). Everything else is kept verbatim.
         let up = if first {
-            p.nth_contextual(0, ContextualKeyword::Break)
-                || p.nth_contextual(0, ContextualKeyword::Continue)
+            node == SCRIPT_STMT
+                && !p.nth_at(1, DOT)
+                && SCRIPT_WORDS.iter().any(|&word| p.nth_contextual(0, word))
         } else {
             p.nth_contextual(0, ContextualKeyword::Default) && !p.nth_at(1, ASSIGN)
         };
-        if up {
+        if up || (value && at_async(p)) {
+            value = p.nth_contextual(0, ContextualKeyword::Default);
             p.bump_as(CONTEXTUAL_KEYWORD);
         } else {
+            value = p.at(ASSIGN);
             p.bump_any();
         }
         first = false;
@@ -267,7 +298,12 @@ fn exception_when(p: &mut Parser) {
     let m = p.start();
     p.bump(WHEN_KW);
     while !p.at(THEN_KW) && !p.at(WHEN_KW) && !p.at(END_KW) && !p.at_eof() {
-        p.bump_any(); // exception name(s) / OTHER
+        // The names of the exceptions, or `OTHER` for the rest.
+        if p.nth_contextual(0, ContextualKeyword::Other) {
+            p.bump_as(CONTEXTUAL_KEYWORD);
+        } else {
+            p.bump_any();
+        }
     }
     p.expect(THEN_KW);
     stmt_list(p, |p| p.at(WHEN_KW) || p.at(END_KW));

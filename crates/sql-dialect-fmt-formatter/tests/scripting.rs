@@ -235,7 +235,7 @@ fn loop_with_break_inside_an_if() {
 fn exception_section_lays_out_one_handler_per_line() {
     assert_eq!(
         fmt("begin x := 1; exception when statement_error then rollback; return 'failed'; when other then return 'unknown'; end"),
-        "BEGIN\n    x := 1;\nEXCEPTION\n    WHEN statement_error THEN\n        ROLLBACK;\n        RETURN 'failed';\n    WHEN other THEN\n        RETURN 'unknown';\nEND;\n"
+        "BEGIN\n    x := 1;\nEXCEPTION\n    WHEN statement_error THEN\n        ROLLBACK;\n        RETURN 'failed';\n    WHEN OTHER THEN\n        RETURN 'unknown';\nEND;\n"
     );
 }
 
@@ -279,5 +279,21 @@ fn simple_case_statement_lays_out_each_arm() {
     assert_eq!(
         fmt("begin case grade when 1 then y := 'a'; when 2 then y := 'b'; else y := 'c'; end case; end"),
         "BEGIN\n    CASE grade\n        WHEN 1 THEN\n            y := 'a';\n        WHEN 2 THEN\n            y := 'b';\n        ELSE\n            y := 'c';\n    END CASE;\nEND;\n"
+    );
+}
+
+#[test]
+fn the_words_that_start_a_statement_are_cased_and_names_are_not() {
+    assert_eq!(
+        fmt("begin open c; close c; exit; raise e; await all; async (call p()); exception when other then raise; end"),
+        "BEGIN\n    OPEN c;\n    CLOSE c;\n    EXIT;\n    RAISE e;\n    AWAIT ALL;\n    ASYNC (CALL p());\nEXCEPTION\n    WHEN OTHER THEN\n        RAISE;\nEND;\n"
+    );
+    assert_eq!(
+        fmt("begin open := 1; break := 2; exit.x := 3; end"),
+        "BEGIN\n    open := 1;\n    break := 2;\n    exit.x := 3;\nEND;\n"
+    );
+    assert_eq!(
+        fmt("select open, raise, other from async"),
+        "SELECT open, raise, other\nFROM async;\n"
     );
 }

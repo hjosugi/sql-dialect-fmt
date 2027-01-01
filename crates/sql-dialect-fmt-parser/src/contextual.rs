@@ -178,6 +178,20 @@ contextual_keywords! {
     Break => "break",
     /// `CONTINUE [<label>]` — skip to the next loop iteration.
     Continue => "continue",
+    /// Snowflake Scripting statements: `OPEN` / `CLOSE <cursor>`, `EXIT` / `LEAVE`, `ITERATE`,
+    /// `RAISE`, `AWAIT`, `CANCEL`.
+    Open => "open",
+    Close => "close",
+    Exit => "exit",
+    Leave => "leave",
+    Iterate => "iterate",
+    Raise => "raise",
+    Await => "await",
+    Cancel => "cancel",
+    /// `ASYNC (<statement>)` — a child job.
+    Async => "async",
+    /// `WHEN OTHER THEN` — every exception not named.
+    Other => "other",
     /// `CREATE SCHEMA ...`.
     Schema => "schema",
     /// `CREATE DATABASE ...`.
