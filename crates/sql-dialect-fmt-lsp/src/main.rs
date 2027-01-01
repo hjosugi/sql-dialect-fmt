@@ -829,10 +829,16 @@ fn formatting_config_problem(request: &Request) -> Option<String> {
 
 fn config_problem(uri: &Uri) -> Option<String> {
     let config_path = sql_dialect_fmt_config::discover(&uri_to_path(uri)?)?;
-    match Config::load(&config_path) {
-        Ok(config) => exclusions(&config.exclude).err(),
-        Err(error) => Some(error),
-    }
+    let problem = std::fs::read_to_string(&config_path)
+        .map_err(|err| err.to_string())
+        .and_then(|text| Config::parse(&text))
+        .and_then(|config| exclusions(&config.exclude))
+        .err()?;
+    // Clients cut a long notification off, so what is wrong comes before where.
+    Some(format!(
+        "sql-dialect-fmt.toml: {problem} (in {})",
+        config_path.display()
+    ))
 }
 
 fn exclusions(patterns: &[String]) -> Result<GlobSet, String> {

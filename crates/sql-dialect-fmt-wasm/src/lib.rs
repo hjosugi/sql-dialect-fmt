@@ -9,8 +9,8 @@ use std::{cell::RefCell, mem, ops::Range, ptr, slice, str};
 
 use sql_dialect_fmt_config::Config;
 use sql_dialect_fmt_formatter::{
-    format, format_range, format_reporting, CommaStyle, Dialect, FormatOptions, KeywordCase,
-    LineEnding, LogicalOperatorNewline, SelectItemLayout,
+    first_error_per_statement, format, format_range, format_reporting, CommaStyle, Dialect,
+    FormatOptions, KeywordCase, LineEnding, LogicalOperatorNewline, SelectItemLayout,
 };
 
 thread_local! {
@@ -368,9 +368,11 @@ fn format_project(bytes: &[u8], layers: &[u8], range: Option<Range<usize>>) -> u
 
     let (whole, kept) = format_reporting(source, &options, &[]);
     // `syntax`: nothing in the document was formatted. `kept`: only that part was left.
-    let mut notes: Vec<(&str, Range<usize>, String)> = whole
-        .parse_errors
-        .iter()
+    let mut notes: Vec<(&str, Range<usize>, String)> =
+        first_error_per_statement(source, options.dialect, &whole.parse_errors, |error| {
+            error.offset
+        })
+        .into_iter()
         .map(|error| ("syntax", error.range(), error.message.clone()))
         .collect();
     if notes.is_empty() && whole.formatted == source {

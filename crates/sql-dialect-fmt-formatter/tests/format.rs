@@ -2107,3 +2107,37 @@ fn comma_separated_tables_that_do_not_fit_take_a_line_each() {
     );
     assert_eq!(fmt(&out), out, "not idempotent");
 }
+
+#[test]
+fn routine_clauses_written_on_their_own_lines_stay_there() {
+    let written = "create function f(x int)\nreturns int\nlanguage sql\nas 'x';";
+    let out = fmt(written);
+    assert!(
+        out.ends_with(")\nRETURNS int\nLANGUAGE SQL\nAS 'x';\n"),
+        "{out}"
+    );
+    assert_eq!(fmt(&out), out, "not idempotent");
+    let joined = fmt("create function f(x int) returns int language sql as 'x';");
+    assert!(
+        joined.ends_with(") RETURNS int LANGUAGE SQL AS 'x';\n"),
+        "{joined}"
+    );
+}
+
+#[test]
+fn a_mistake_is_reported_once_for_its_statement() {
+    use sql_dialect_fmt_formatter::{first_error_per_statement, Dialect};
+    let source = "select a from t where (b & 4) = 0\n and c;\nselect count(*) as 件数 from t;\n";
+    let parse = parse(source);
+    let errors = first_error_per_statement(source, Dialect::Snowflake, parse.errors(), |error| {
+        error.offset
+    });
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "expected ')'",
+            "a name with letters other than A-Z goes in double quotes"
+        ]
+    );
+}

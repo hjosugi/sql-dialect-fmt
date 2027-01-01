@@ -33,8 +33,8 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use sql_dialect_fmt_encoding::DecodedText;
 use sql_dialect_fmt_formatter::{
-    format_range, CommaStyle, FormatOptions, KeywordCase, LineEnding, LogicalOperatorNewline,
-    SelectItemLayout,
+    first_error_per_statement, format_range, CommaStyle, FormatOptions, KeywordCase, LineEnding,
+    LogicalOperatorNewline, SelectItemLayout,
 };
 use sql_dialect_fmt_lint::LintOptions;
 use sql_dialect_fmt_parser::{Dialect, ParseError};
@@ -761,9 +761,14 @@ fn problem_messages(
         Some(path) => path.display().to_string(),
         None => "<stdin>".to_string(),
     };
-    let mut messages: Vec<String> = formatted
-        .parse_errors
-        .iter()
+    let errors = first_error_per_statement(
+        decoded.as_str().unwrap_or_default(),
+        dialect,
+        &formatted.parse_errors,
+        |error| error.offset,
+    );
+    let mut messages: Vec<String> = errors
+        .into_iter()
         .map(|error| {
             let position = error.line_column.unwrap_or_else(|| LineColumn::new(1, 1));
             format!(

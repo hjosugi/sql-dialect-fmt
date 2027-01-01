@@ -284,8 +284,19 @@ impl<'a> Parser<'a> {
     pub(crate) fn error(&mut self, msg: impl Into<String>) {
         let offset = self.input.offset(self.pos);
         let len = self.input.token_len(self.pos);
+        // `AS 件数`: whatever was expected here, the reason is the missing quotes.
+        let mut message = msg.into();
+        if self
+            .input
+            .text(self.pos)
+            .chars()
+            .next()
+            .is_some_and(|first| !first.is_ascii() && first.is_alphabetic())
+        {
+            message = "a name with letters other than A-Z goes in double quotes".to_string();
+        }
         self.errors.push(ParseError {
-            message: msg.into(),
+            message,
             offset,
             len,
             line_column: None,

@@ -57,6 +57,8 @@ impl Lowerer {
         // Where the clauses after the signature start in `parts`, and where their body starts.
         let mut clauses = None;
         let mut breaks = Vec::new();
+        // The author gave a clause a line of its own: then each keeps one, as Snowflake writes them.
+        let mut stacked = false;
         let mut body_start = None;
         let mut prev_sig = None;
         for child in node.children_with_tokens() {
@@ -85,6 +87,7 @@ impl Lowerer {
                     && !after_execute
                     && starts_routine_clause(token)
                 {
+                    stacked |= starts_line(token);
                     breaks.push(parts.len());
                     parts.push(space());
                     self.reset();
@@ -103,6 +106,11 @@ impl Lowerer {
                 ) && body_start.is_none()
                 {
                     clauses.get_or_insert(parts.len());
+                    stacked |= node
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .find(|token| !token.kind().is_trivia())
+                        .is_some_and(|token| starts_line(&token));
                     breaks.push(parts.len());
                     parts.push(space());
                     self.reset();
@@ -111,10 +119,10 @@ impl Lowerer {
                 prev_sig = None;
             }
         }
-        // Clauses too long to share one line get one each.
+        // Clauses too long to share one line get one each too.
         if let Some(start) = clauses {
             let end = body_start.unwrap_or(parts.len()).max(start);
-            if flat_width(&concat(parts[start..end].to_vec())) >= self.ctx.line_width {
+            if stacked || flat_width(&concat(parts[start..end].to_vec())) >= self.ctx.line_width {
                 for index in breaks {
                     parts[index] = hard_line();
                 }
@@ -599,6 +607,13 @@ fn starts_routine_clause(token: &SyntaxToken) -> bool {
     STARTS
         .iter()
         .any(|word| token.text().eq_ignore_ascii_case(word))
+}
+
+/// Whether the source has a line break between `token` and the code before it.
+fn starts_line(token: &SyntaxToken) -> bool {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .take_while(|token| token.kind().is_trivia())
+        .any(|token| token.text().contains('\n'))
 }
 
 fn previous_word(token: &SyntaxToken) -> Option<String> {

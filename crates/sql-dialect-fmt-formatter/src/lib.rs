@@ -922,6 +922,32 @@ pub(crate) fn reads_as_directive(comment: &str) -> bool {
     format_directive(comment).is_some()
 }
 
+/// The first of `errors` in each statement of `source`: what follows it there is mostly the parser
+/// finding its way again, on lines with nothing wrong. `errors` are in the order of `offset`.
+pub fn first_error_per_statement<T>(
+    source: &str,
+    dialect: Dialect,
+    errors: impl IntoIterator<Item = T>,
+    offset: impl Fn(&T) -> usize,
+) -> Vec<T> {
+    let mut at = 0;
+    let mut ends = Vec::new();
+    for token in sql_dialect_fmt_lexer::tokenize_for_dialect(source, dialect).tokens {
+        if token.kind == sql_dialect_fmt_syntax::SyntaxKind::SEMICOLON {
+            ends.push(at);
+        }
+        at += token.text.len();
+    }
+    let mut last = None;
+    errors
+        .into_iter()
+        .filter(|error| {
+            let statement = ends.partition_point(|&end| end < offset(error));
+            last.replace(statement) != Some(statement)
+        })
+        .collect()
+}
+
 fn adjust_parse_errors(errors: &mut [ParseError], base_offset: usize) {
     for error in errors {
         error.offset += base_offset;

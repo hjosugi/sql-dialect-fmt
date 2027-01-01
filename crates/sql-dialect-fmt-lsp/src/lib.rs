@@ -15,7 +15,7 @@ use lsp_types::{
     MarkupKind, Position, Range, SemanticToken, SemanticTokenModifier, SemanticTokenType,
     SymbolKind, TextEdit,
 };
-use sql_dialect_fmt_formatter::{format_reporting, FormatOptions};
+use sql_dialect_fmt_formatter::{first_error_per_statement, format_reporting, FormatOptions};
 use sql_dialect_fmt_highlight::semantic;
 use sql_dialect_fmt_parser::{Dialect, SyntaxKind, SyntaxNode};
 use sql_dialect_fmt_syntax::{keyword_texts, BUILTIN_TYPE_WORDS};
@@ -254,19 +254,30 @@ pub fn diagnostics_with_lint_options(
     let lexed = sql_dialect_fmt_lexer::tokenize_for_dialect(text, options.dialect);
     let lex_errors = lexed.errors.clone();
     let parse = sql_dialect_fmt_parser::parse_lexed(text, options.dialect, lexed);
-    let mut diagnostics: Vec<_> = lex_errors
+    // The parser's message comes first where both stumble on the same character.
+    let mut errors: Vec<_> = parse
+        .errors()
         .iter()
-        .map(|err| make(to_range(err.range()), err.message.clone()))
+        .map(|err| (err.range(), err.message.clone()))
         .chain(
-            parse
-                .errors()
+            lex_errors
                 .iter()
-                .map(|err| make(to_range(err.range()), err.message.clone())),
+                .map(|err| (err.range(), err.message.clone())),
         )
         .collect();
-    // One mistake tends to raise several errors; the first on a line says enough.
-    let mut line = None;
-    diagnostics.retain(|diagnostic| line.replace(diagnostic.range.start.line) != line);
+    errors.sort_by_key(|(range, _)| range.start);
+    // One mistake tends to raise several errors; the first in a statement says enough.
+    let mut diagnostics: Vec<_> =
+        first_error_per_statement(text, options.dialect, errors, |(range, _)| range.start)
+            .into_iter()
+            .map(|(range, message)| make(to_range(range), message))
+            .collect();
+    if let Some(first) = diagnostics.first_mut() {
+        first.message.push_str(
+            ". Nothing in this file is formatted until this is fixed, or fenced with \
+             `-- fmt: off` and `-- fmt: on` lines.",
+        );
+    }
     if diagnostics.is_empty() && text.len() <= KEPT_NOTES_MAX_BYTES {
         diagnostics.extend(kept_diagnostics(text, options, &index, encoding));
     }
@@ -1243,7 +1254,7 @@ mod tests {
         let diags = diagnostics(text);
         let into = diags
             .iter()
-            .find(|d| d.message == "expected INTO")
+            .find(|d| d.message.starts_with("expected INTO"))
             .expect("an INTO diagnostic");
         let col = text.find("tgt").unwrap() as u32;
         assert_eq!(into.range.start, Position::new(0, col));
