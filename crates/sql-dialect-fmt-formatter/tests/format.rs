@@ -2050,6 +2050,24 @@ fn a_blank_line_in_a_block_does_not_depend_on_the_written_semicolon() {
 }
 
 #[test]
+fn a_fmt_comment_beside_code_is_never_moved_onto_its_own_line() {
+    let source = "select f( -- fmt: off\n  'a') from t;\n";
+    assert_eq!(fmt(source), source);
+    // After the `;` it stays where it is, and the statement is formatted.
+    assert_eq!(fmt("select 1; -- fmt: off\n"), "SELECT 1; -- fmt: off\n");
+}
+
+#[test]
+fn comments_between_a_trailing_comma_and_a_bracket_stay_in_order() {
+    let formatted = fmt("select f(a, b,\n-- one\n /* two */ );");
+    assert_eq!(
+        formatted,
+        "SELECT\n    f(\n        a,\n        b,\n        -- one\n        /* two */\n    );\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
 fn fmt_off_inside_a_statement_keeps_that_statement_only() {
     let kept = "with a as (\n-- fmt: off\n  select   1,2\n-- fmt: on\n) select * from a;\n";
     let source = format!("select   1;\n{kept}select   3;\n");

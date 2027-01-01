@@ -210,17 +210,23 @@ impl Comments {
             // force verbatim fallback for the whole statement. Keep that trailing-list comment on
             // the previous real token instead. Comments on lines of their own stay with the
             // bracket at first, for the layouts that write them above it.
-            if matches!(kind, R_PAREN | R_BRACKET | R_BRACE)
-                && !pending_leading.is_empty()
-                && (anchors == Anchors::Words
-                    || pending_leading.iter().any(|comment| comment.same_line))
-            {
+            if matches!(kind, R_PAREN | R_BRACKET | R_BRACE) && !pending_leading.is_empty() {
                 if let Some(anchor) = last_significant {
-                    comments
-                        .trailing
-                        .entry(anchor)
-                        .or_default()
-                        .append(&mut pending_leading);
+                    // Those that end the line of the code before stay on it.
+                    let beside = match anchors {
+                        Anchors::Words => pending_leading.len(),
+                        Anchors::Tokens => pending_leading
+                            .iter()
+                            .take_while(|comment| comment.same_line)
+                            .count(),
+                    };
+                    if beside > 0 {
+                        comments
+                            .trailing
+                            .entry(anchor)
+                            .or_default()
+                            .extend(pending_leading.drain(..beside));
+                    }
                 }
             }
 

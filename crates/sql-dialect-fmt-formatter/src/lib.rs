@@ -917,6 +917,11 @@ fn format_directive(line: &str) -> Option<FormatDirective> {
     None
 }
 
+/// Whether `comment` would switch formatting off or on if it were on a line of its own.
+pub(crate) fn reads_as_directive(comment: &str) -> bool {
+    format_directive(comment).is_some()
+}
+
 fn adjust_parse_errors(errors: &mut [ParseError], base_offset: usize) {
     for error in errors {
         error.offset += base_offset;

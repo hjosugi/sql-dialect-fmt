@@ -28,7 +28,9 @@ The published crates share a single workspace version (see `RELEASING.md`).
 - Empty lines inside a statement are no longer removed: between list items, conditions and
   clauses, and above closing brackets, they stay (collapsed to one).
 - A multi-line `/* */` comment moves as a whole instead of only its first line.
-- Comments on their own lines above a closing bracket stay there.
+- Comments on their own lines above a closing bracket stay there, indented with what is inside.
+- A `fmt: off` comment beside code, which does nothing there, is no longer moved onto a line of
+  its own, where it would take effect.
 - `-- fmt: off` inside a statement, such as inside a CTE, no longer refuses the whole file: the
   statement is kept as written and the others are formatted.
 - `--check` and `--write` exit `2` when a syntax error keeps a file from being formatted, as the

@@ -20,7 +20,9 @@ use crate::doc::{
     break_parent, comment_suffix, concat, empty, empty_line_if_starting_one, fresh_line, hard_line,
     indent, soft_space, source_code_slice, space, text, Doc,
 };
-use crate::{kept, CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout};
+use crate::{
+    kept, reads_as_directive, CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout,
+};
 
 mod comments;
 mod ddl;
@@ -499,6 +501,9 @@ fn statement_has_leading_blank_line(stmt: &SyntaxNode) -> bool {
 /// could not be placed onto an emitted token — falls back to the statement text with surrounding
 /// whitespace trimmed so statement separators remain idempotent.
 fn lower_stmt(stmt: &SyntaxNode, ctx: Ctx) -> LoweredStmt {
+    if has_directive_beside_code(stmt) {
+        return keep_as_written(stmt, kept::DIRECTIVE_BESIDE_CODE);
+    }
     // Comments stay with the token they were written beside. The layout writes some brackets
     // itself, so a comment beside one of those has no place that way: then anchor comments to
     // words and values only, and lay the statement out again.
@@ -522,16 +527,39 @@ fn lower_stmt(stmt: &SyntaxNode, ctx: Ctx) -> LoweredStmt {
         }
         kept::forget_since(mark);
     }
+    keep_as_written(stmt, kept::COMMENT_HAS_NO_PLACE)
+}
+
+/// Whether a comment in the middle of `stmt` is a formatter directive that does not count, being
+/// after code on its line.
+fn has_directive_beside_code(stmt: &SyntaxNode) -> bool {
+    let (mut code_on_line, mut waiting) = (false, false);
+    for token in stmt
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        match token.kind() {
+            NEWLINE => code_on_line = false,
+            WHITESPACE => {}
+            kind if kind.is_comment() => {
+                waiting |= code_on_line && reads_as_directive(token.text());
+            }
+            // Code follows it, so the layout decides where it goes.
+            _ if waiting => return true,
+            _ => code_on_line = true,
+        }
+    }
+    false
+}
+
+fn keep_as_written(stmt: &SyntaxNode, reason: &'static str) -> LoweredStmt {
     let code = stmt
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
         .map(|token| token.text_range());
     if let Some(range) = code.reduce(|all, next| all.cover(next)) {
-        kept::report(
-            usize::from(range.start())..usize::from(range.end()),
-            kept::COMMENT_HAS_NO_PLACE,
-        );
+        kept::report(usize::from(range.start())..usize::from(range.end()), reason);
     }
     // Verbatim up to the last code token: the comments inside that slice must not be emitted a
     // second time.
@@ -666,9 +694,11 @@ impl Lowerer {
     /// [`Self::closing_comments`] for a caller that is at the body's indentation already.
     fn closing_lines(&mut self, closer: &SyntaxToken) -> Vec<Doc> {
         let comments = self.comments.take_leading(closer);
-        // One written after code, or in front of the keyword on its line, stays there.
+        // One written after code, or in front of a keyword on its line, stays there. In front of
+        // a bracket it moves up with the rest: the layout writes that bracket itself.
+        let bracket = matches!(closer.kind(), R_PAREN | R_BRACKET | R_BRACE);
         if comments.first().is_some_and(|comment| comment.same_line)
-            || comments.last().is_some_and(|comment| !comment.ends_line)
+            || (!bracket && comments.last().is_some_and(|comment| !comment.ends_line))
         {
             self.comments.put_leading(closer, comments);
             return Vec::new();
@@ -796,8 +826,7 @@ impl Lowerer {
         let has_leading = !leading.is_empty();
         // Comments on lines of their own above a closing bracket are inside it, one level in.
         let above_closer = matches!(token.kind(), R_PAREN | R_BRACKET | R_BRACE)
-            && leading.first().is_some_and(|comment| !comment.same_line)
-            && leading.iter().all(|comment| comment.ends_line);
+            && leading.first().is_some_and(|comment| !comment.same_line);
         // Comments that started a line keep one, and never get ahead of a comment still waiting
         // for this line's end.
         if above_closer {
