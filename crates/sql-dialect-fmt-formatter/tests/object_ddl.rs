@@ -373,32 +373,32 @@ fn create_tag_stacks_allowed_values_and_comment() {
 }
 
 #[test]
-fn grant_stacks_target_and_grantee() {
-    assert_eq!(
-        fmt("grant select, insert on table t to role r with grant option"),
-        "GRANT SELECT, INSERT\n    \
-           ON TABLE t\n    \
-           TO ROLE r WITH GRANT OPTION;\n",
-    );
+fn a_short_grant_is_one_line() {
+    for (source, expected) in [
+        (
+            "grant select, insert on table t to role r with grant option",
+            "GRANT SELECT, INSERT ON TABLE t TO ROLE r WITH GRANT OPTION;\n",
+        ),
+        (
+            "grant all privileges on schema s to role r",
+            "GRANT ALL PRIVILEGES ON SCHEMA s TO ROLE r;\n",
+        ),
+        (
+            "revoke grant option for operate on warehouse wh from role ops cascade",
+            "REVOKE GRANT OPTION FOR operate ON WAREHOUSE wh FROM ROLE ops CASCADE;\n",
+        ),
+    ] {
+        assert_eq!(fmt(source), expected);
+    }
 }
 
 #[test]
-fn grant_all_privileges_upper_cases_the_phrase() {
+fn grant_stacks_target_and_grantee_when_too_long() {
     assert_eq!(
-        fmt("grant all privileges on schema s to role r"),
-        "GRANT ALL PRIVILEGES\n    \
-           ON SCHEMA s\n    \
-           TO ROLE r;\n",
-    );
-}
-
-#[test]
-fn revoke_grant_option_for_with_cascade() {
-    assert_eq!(
-        fmt("revoke grant option for operate on warehouse wh from role ops cascade"),
-        "REVOKE GRANT OPTION FOR operate\n    \
-           ON WAREHOUSE wh\n    \
-           FROM ROLE ops CASCADE;\n",
+        fmt("grant select, insert, update, delete on table analytics.public.orders to role reporting_readonly with grant option"),
+        "GRANT SELECT, INSERT, UPDATE, DELETE\n    \
+           ON TABLE analytics.public.orders\n    \
+           TO ROLE reporting_readonly WITH GRANT OPTION;\n",
     );
 }
 
@@ -409,7 +409,7 @@ fn keyword_casing_can_be_disabled() {
     let opts = adaptive_options().with_uppercase_keywords(false);
     assert_eq!(
         format("grant select on table t to role r", &opts),
-        "grant select\n    on table t\n    to role r;\n",
+        "grant select on table t to role r;\n",
     );
     assert_eq!(
         format("create task t warehouse = w as select 1", &opts),

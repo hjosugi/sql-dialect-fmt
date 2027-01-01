@@ -375,13 +375,14 @@ impl Lowerer {
                     GRANT_TARGET | GRANTEE => {
                         seen_clause = true;
                         self.reset();
-                        clauses.push(concat(vec![hard_line(), self.lower_node(&node)]));
+                        clauses.push(concat(vec![line(), self.lower_node(&node)]));
                     }
                     _ => head.push(self.lower_node(&node)),
                 }
             }
         }
-        concat(vec![concat(head), indent(concat(clauses))])
+        // One line while it fits: most grants are short, and they come in long runs.
+        group(concat(vec![concat(head), indent(concat(clauses))]))
     }
 
     /// `( col type ..., col type ... )` — one column definition per line when it does not fit.
