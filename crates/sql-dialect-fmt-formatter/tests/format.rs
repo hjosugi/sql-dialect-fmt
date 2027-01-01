@@ -2001,3 +2001,13 @@ fn empty_lines_inside_a_statement_stay() {
     );
     assert_eq!(fmt(&formatted), formatted);
 }
+
+#[test]
+fn a_block_comment_moves_as_a_whole() {
+    let formatted = fmt("select a from (\n/* one\n   two */\nselect 1 as a) t;");
+    assert_eq!(
+        formatted,
+        "SELECT a\nFROM (\n    /* one\n       two */\n    SELECT\n        1 AS a\n) t;\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}

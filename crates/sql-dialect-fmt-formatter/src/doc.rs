@@ -23,6 +23,7 @@ use unicode_width::UnicodeWidthStr;
 /// Construct values through the builder functions rather than the variants directly; the shape is
 /// public only so tests and future SQL rules can pattern-match if needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Doc {
     /// Verbatim text. Must not contain newlines — use the line builders for those so width
     /// tracking and indentation stay correct. The display width is folded in at construction time
@@ -36,6 +37,12 @@ pub enum Doc {
     /// The cached width is the display width of the slice's last line. Build through
     /// [`source_code_slice`], which folds the width in.
     SourceCodeSlice(Cow<'static, str>, usize),
+    /// A `/* */` comment over several lines that had a line to itself. The lines after the first
+    /// move with it: those indented like the `/*` was (`indentation`) take the new indentation.
+    BlockComment {
+        text: Cow<'static, str>,
+        indentation: Box<str>,
+    },
     /// A line break whose rendering depends on the enclosing group's mode (see [`LineKind`]).
     Line(LineKind),
     /// A sequence of documents laid out one after another.
@@ -120,6 +127,14 @@ pub fn source_code_slice(s: impl Into<Cow<'static, str>>) -> Doc {
     let s = s.into();
     let width = last_line_width(&s);
     Doc::SourceCodeSlice(s, width)
+}
+
+/// A block comment over several lines (see [`Doc::BlockComment`]).
+pub(crate) fn block_comment(text: String, indentation: Box<str>) -> Doc {
+    Doc::BlockComment {
+        text: Cow::Owned(text),
+        indentation,
+    }
 }
 
 /// Lay out the parts one after another.
@@ -442,7 +457,7 @@ fn has_forced_break(doc: &Doc) -> bool {
     match doc {
         Doc::Line(LineKind::Hard) | Doc::BreakParent => true,
         Doc::SoftSpace | Doc::FreshLine | Doc::EmptyLine { .. } => false,
-        Doc::Line(_) | Doc::Text(..) | Doc::SourceCodeSlice(..) => false,
+        Doc::Line(_) | Doc::Text(..) | Doc::SourceCodeSlice(..) | Doc::BlockComment { .. } => false,
         // A line suffix's own content is deferred and must not force the current line to break.
         Doc::LineSuffix(_) | Doc::CommentSuffix(_) => false,
         // `if_group_breaks` resolves against its group's mode. Letting its broken arm force that
@@ -468,6 +483,7 @@ fn has_forced_break(doc: &Doc) -> bool {
 pub(crate) fn flat_width(doc: &Doc) -> usize {
     match doc {
         Doc::Text(_, width) | Doc::SourceCodeSlice(_, width) => *width,
+        Doc::BlockComment { text, .. } => text_width(text),
         Doc::Concat(parts) => parts.iter().map(flat_width).sum(),
         Doc::Indent(inner) | Doc::Group { content: inner, .. } => flat_width(inner),
         Doc::LineSuffix(_)
@@ -503,6 +519,12 @@ fn fits(mut remaining: isize, rest: &[Cmd], next: Cmd, opts: &PrintOptions) -> b
         match cmd.doc {
             Doc::Text(_, width) => {
                 remaining -= *width as isize;
+                if remaining < 0 {
+                    return false;
+                }
+            }
+            Doc::BlockComment { text, .. } => {
+                remaining -= text_width(text) as isize;
                 if remaining < 0 {
                     return false;
                 }
@@ -644,6 +666,26 @@ pub(crate) fn print_untrimmed(doc: &Doc, opts: &PrintOptions) -> String {
             Doc::Text(s, width) => {
                 out.push_str(s);
                 col += *width;
+            }
+            Doc::BlockComment { text, indentation } => {
+                let line_start = out.rfind('\n').map_or(0, |index| index + 1);
+                let moved = Some(out[line_start..].to_string()).filter(|new| new.trim().is_empty());
+                for (index, piece) in text.split('\n').enumerate() {
+                    if index == 0 {
+                        out.push_str(piece);
+                        continue;
+                    }
+                    out.push('\n');
+                    match (&moved, piece.strip_prefix(&**indentation)) {
+                        (Some(new), Some(rest)) => {
+                            out.push_str(new);
+                            out.push_str(rest);
+                        }
+                        _ => out.push_str(piece),
+                    }
+                }
+                let line_start = out.rfind('\n').map_or(0, |index| index + 1);
+                col = text_width(&out[line_start..]);
             }
             Doc::SourceCodeSlice(s, width) => {
                 let mut first = true;

@@ -447,7 +447,7 @@ impl Lowerer {
                 }
             }
             blank = comment.blank_after;
-            lines.push(text(comment.text));
+            lines.push(comment.doc());
         }
         if blank {
             lines.push(hard_line());

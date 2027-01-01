@@ -145,7 +145,7 @@ pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) ->
         if has_semicolon(&stmt) {
             end_comments.retain(|comment| {
                 if !comment.same_line {
-                    held.push(comment.text.clone());
+                    held.push(comment.doc());
                 }
                 comment.same_line
             });
@@ -157,7 +157,7 @@ pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) ->
                 if follows_code_on_line(&token) {
                     line_end.push(token);
                 } else {
-                    held.push(token.text().trim_end().to_string());
+                    held.push(comments::token_doc(&token));
                     held_tokens.push(token);
                 }
             }
@@ -169,18 +169,18 @@ pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) ->
             if !held.is_empty() {
                 for comment in std::mem::take(&mut end_comments) {
                     parts.push(space());
-                    parts.push(text(comment.text));
+                    parts.push(comment.doc());
                 }
                 for token in line_end {
                     parts.push(space());
-                    parts.push(text(token.text().trim_end().to_string()));
+                    parts.push(comments::token_doc(&token));
                     held_tokens.push(token);
                 }
             }
             if ctx.newline_before_semicolon || !held.is_empty() {
                 for comment in held {
                     parts.push(hard_line());
-                    parts.push(text(comment));
+                    parts.push(comment);
                 }
                 parts.push(hard_line());
             }
@@ -190,7 +190,12 @@ pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) ->
         // A comment that ended the statement's line still ends it, now after the `;`.
         comments.line_open = true;
         for comment in end_comments {
-            comments.push(&mut parts, comment.text, comment.is_line, comment.same_line);
+            comments.push(
+                &mut parts,
+                comment.doc(),
+                comment.is_line,
+                comment.same_line,
+            );
         }
         // Comments between this statement and the next: before or after its `;`, or at the end.
         let rest = following(&stmt).filter(|element| {
@@ -225,13 +230,13 @@ struct Trailing {
 }
 
 impl Trailing {
-    fn push(&mut self, parts: &mut Vec<Doc>, comment: String, is_line: bool, follows_code: bool) {
+    fn push(&mut self, parts: &mut Vec<Doc>, comment: Doc, is_line: bool, follows_code: bool) {
         if self.line_open && follows_code {
             parts.push(space());
-            parts.push(text(comment));
+            parts.push(comment);
             self.line_open = !is_line;
         } else {
-            self.carried.push(text(comment));
+            self.carried.push(comment);
             self.line_open = false;
         }
     }
@@ -251,7 +256,7 @@ impl Trailing {
         self.keep_gap(token);
         self.push(
             parts,
-            token.text().trim_end().to_string(),
+            comments::token_doc(token),
             token.kind() == COMMENT,
             follows_code_on_line(token),
         );
@@ -570,7 +575,7 @@ impl Lowerer {
             } else {
                 hard_line()
             });
-            parts.push(text(comment.text));
+            parts.push(comment.doc());
         }
         if own_line {
             parts.push(hard_line());
@@ -648,7 +653,7 @@ impl Lowerer {
             }
             ended = comment.ends_line;
             blank = comment.blank_after;
-            parts.push(text(comment.text));
+            parts.push(comment.doc());
         }
         parts
     }
@@ -718,7 +723,7 @@ impl Lowerer {
         };
         let mut parts = Vec::new();
         for comment in self.comments.take_leading(&token) {
-            parts.push(text(comment.text));
+            parts.push(comment.doc());
             parts.push(hard_line());
             if comment.blank_after {
                 parts.push(hard_line());
@@ -770,7 +775,7 @@ impl Lowerer {
         let mut comments = leading.into_iter().peekable();
         while let Some(comment) = comments.next() {
             parts.push(soft_space());
-            parts.push(text(comment.text));
+            parts.push(comment.doc());
             // A block comment written in front of the token stays there.
             parts.push(if comment.ends_line {
                 hard_line()
@@ -835,7 +840,7 @@ impl Lowerer {
                 parts.push(fresh_line());
             }
             parts.push(soft_space());
-            parts.push(text(comment.text));
+            parts.push(comment.doc());
             parts.push(if comment.ends_line {
                 hard_line()
             } else {
@@ -879,15 +884,12 @@ impl Lowerer {
         for comment in comments {
             if comment.is_line {
                 // A line comment must end its line: defer it, and force the line to break.
-                parts.push(comment_suffix(concat(vec![
-                    soft_space(),
-                    text(comment.text),
-                ])));
+                parts.push(comment_suffix(concat(vec![soft_space(), comment.doc()])));
                 parts.push(break_parent());
                 self.line_comment_pending = true;
             } else {
                 parts.push(space());
-                parts.push(text(comment.text));
+                parts.push(comment.doc());
                 self.after_block_comment = true;
             }
         }

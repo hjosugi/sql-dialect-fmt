@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 use sql_dialect_fmt_syntax::{SyntaxKind::*, SyntaxNode, SyntaxToken};
 
+use crate::doc::{block_comment, text, Doc};
+
 /// A single comment, ready to render.
 pub(super) struct CommentInfo {
     pub(super) text: String,
@@ -19,6 +21,41 @@ pub(super) struct CommentInfo {
     pub(super) ends_line: bool,
     /// Whether the author left a blank line after it, above the statement's first word.
     pub(super) blank_after: bool,
+    /// For a block comment over several lines that starts its line: what is in front of it.
+    pub(super) indentation: Option<Box<str>>,
+}
+
+impl CommentInfo {
+    pub(super) fn doc(&self) -> Doc {
+        comment_doc(self.text.clone(), self.indentation.clone())
+    }
+}
+
+/// A comment token as it is to be written.
+pub(super) fn token_doc(token: &SyntaxToken) -> Doc {
+    comment_doc(token.text().trim_end().to_string(), indentation(token))
+}
+
+fn comment_doc(comment: String, indentation: Option<Box<str>>) -> Doc {
+    match indentation {
+        Some(indentation) => block_comment(comment, indentation),
+        None => text(comment),
+    }
+}
+
+fn indentation(comment: &SyntaxToken) -> Option<Box<str>> {
+    if comment.kind() == COMMENT || !comment.text().contains('\n') {
+        return None;
+    }
+    match comment.prev_token() {
+        None => Some("".into()),
+        Some(before) if before.kind() == NEWLINE => Some("".into()),
+        Some(before) if before.kind() == WHITESPACE => before
+            .prev_token()
+            .is_none_or(|token| token.kind() == NEWLINE)
+            .then(|| before.text().into()),
+        Some(_) => None,
+    }
 }
 
 /// Comments of one statement, keyed by the start offset of the significant token they attach to.
@@ -83,6 +120,7 @@ impl Comments {
                     same_line: !newline_since,
                     ends_line: kind == COMMENT,
                     blank_after: false,
+                    indentation: indentation(&token),
                 };
                 // Written after the previous statement on its line: emitted there, not here.
                 if last_significant.is_none() && follows_code_on_line(&token) {
@@ -336,6 +374,7 @@ pub(super) fn after_code(stmt: &SyntaxNode) -> Vec<CommentInfo> {
                 same_line: follows_code_on_line(&token),
                 ends_line: true,
                 blank_after: false,
+                indentation: indentation(&token),
             });
         } else if !kind.is_trivia() {
             after.clear();
