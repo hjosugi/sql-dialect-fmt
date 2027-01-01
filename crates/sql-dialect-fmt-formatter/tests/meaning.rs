@@ -245,3 +245,10 @@ fn doubled_carriage_returns_settle_in_one_run() {
     let literal = "select 'c\r\r\nd' from   t;\r\n";
     assert_eq!(format(literal, &options), literal);
 }
+
+#[test]
+fn a_comment_by_a_stray_comma_does_not_keep_moving() {
+    let options = FormatOptions::default();
+    let once = format("show[,--\n<", &options);
+    assert_eq!(format(&once, &options), once, "{once:?}");
+}

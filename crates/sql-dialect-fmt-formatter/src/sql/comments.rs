@@ -36,6 +36,7 @@ impl Comments {
     pub(super) fn build(stmt: &SyntaxNode) -> Self {
         let mut comments = Comments::default();
         let mut last_significant: Option<u32> = None;
+        let mut anchor_kind = None;
         let mut newline_since = true; // statement start behaves like "on its own line"
                                       // The kind of the last code token, commas included.
         let mut previous = None;
@@ -73,8 +74,11 @@ impl Comments {
                 if last_significant.is_none() && follows_code_on_line(&token) {
                     continue;
                 }
-                // A comment just inside a bracket, or `a, /* b */ c`, belongs to what follows.
-                let inside = matches!(previous, Some(L_PAREN | L_BRACKET | L_BRACE));
+                // A comment just inside a bracket, or `a, /* b */ c`, belongs to what follows. A
+                // stray comma after the bracket changes nothing: the comment would end up next to
+                // the bracket, and move again on the next run.
+                let opens = |kind| matches!(kind, Some(L_PAREN | L_BRACKET | L_BRACE));
+                let inside = opens(previous) || (previous == Some(COMMA) && opens(anchor_kind));
                 let labels =
                     previous == Some(COMMA) && kind != COMMENT && precedes_code_on_line(&token);
                 if inside || labels {
@@ -133,6 +137,7 @@ impl Comments {
                     .append(&mut pending_leading);
             }
             last_significant = Some(start);
+            anchor_kind = Some(kind);
             newline_since = false;
             previous = Some(kind);
         }

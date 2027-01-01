@@ -271,6 +271,7 @@ impl Lowerer {
 
     /// Whether a parenthesized query is short enough to sit inside its line.
     pub(super) fn reads_on_one_line(&self, query: &SyntaxNode) -> bool {
+        let limit = self.ctx.line_width * 2 / 3;
         let mut width = 0;
         for token in query
             .descendants_with_tokens()
@@ -281,9 +282,13 @@ impl Lowerer {
             }
             if !token.kind().is_trivia() {
                 width += token.text().chars().count() + 1;
+                // Stop early: nested queries would otherwise be walked once per level.
+                if width > limit {
+                    return false;
+                }
             }
         }
-        width <= self.ctx.line_width * 2 / 3
+        true
     }
 
     /// `(query)` on the current line.
