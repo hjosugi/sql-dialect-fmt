@@ -402,8 +402,26 @@ fn keeps_empty_line_before(token: &SyntaxToken, comma_style: CommaStyle) -> bool
                     | DO_KW
                     | TEMPLATE_TAG
             )
+            // The same as after the `;` the layout writes there.
+            || ends_statement_in_block(&previous)
     });
     !opens && blank_line_before(token)
+}
+
+/// Whether `token` is the last of a statement in a block, where a `;` belongs after it.
+fn ends_statement_in_block(token: &SyntaxToken) -> bool {
+    token
+        .parent_ancestors()
+        .take_while(|node| {
+            std::iter::successors(node.last_token(), SyntaxToken::prev_token)
+                .find(|last| !last.kind().is_trivia())
+                .as_ref()
+                == Some(token)
+        })
+        .any(|node| {
+            node.parent()
+                .is_some_and(|parent| matches!(parent.kind(), STMT_LIST | DECLARE_SECTION))
+        })
 }
 
 /// The comments on lines of their own above the bracket `closer`, to be written one level in from
@@ -721,7 +739,8 @@ impl Lowerer {
         self.prev = None;
         self.prev_unary = false;
         self.line_comment_pending = false;
-        hard_line()
+        // Not a hard line: the layout may already have broken here.
+        fresh_line()
     }
 
     /// Resume spacing as if the previous significant token were `kind` (used after structurally

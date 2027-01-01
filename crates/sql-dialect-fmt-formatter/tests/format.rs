@@ -2039,6 +2039,17 @@ fn a_comment_above_a_closing_bracket_stays_inside_it() {
 }
 
 #[test]
+fn a_blank_line_in_a_block_does_not_depend_on_the_written_semicolon() {
+    let formatted =
+        fmt("begin\n  if (a) then\n    select 1\n\n  else\n    select 2\n\n  end if;\nend;\n");
+    assert_eq!(
+        formatted,
+        "BEGIN\n    IF (a) THEN\n        SELECT 1;\n    ELSE\n        SELECT 2;\n    END IF;\nEND;\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
+}
+
+#[test]
 fn fmt_off_inside_a_statement_keeps_that_statement_only() {
     let kept = "with a as (\n-- fmt: off\n  select   1,2\n-- fmt: on\n) select * from a;\n";
     let source = format!("select   1;\n{kept}select   3;\n");
