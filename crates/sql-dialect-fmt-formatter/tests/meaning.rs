@@ -429,3 +429,11 @@ fn two_line_comments_are_never_joined_into_one() {
     assert!(!out.contains("-- a -- b"), "{out}");
     assert!(out.contains("-- a\n") && out.contains("-- b\n"), "{out}");
 }
+
+#[test]
+fn comments_around_a_block_semicolon_keep_their_order() {
+    assert_eq!(
+        stable("begin\n  return 1 -- a\n\n-- b\n; -- c\nend;\n"),
+        "BEGIN\n  RETURN 1 -- a\n  -- b\n  ; -- c\nEND;\n"
+    );
+}

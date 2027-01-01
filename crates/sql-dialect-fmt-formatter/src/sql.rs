@@ -500,20 +500,30 @@ impl Lowerer {
             .filter_map(|element| element.into_token())
             .find(|token| !token.kind().is_trivia())
             .filter(|token| token.kind() == SEMICOLON);
-        let mut parts = Vec::new();
-        let mut own_line = false;
-        let mut after = line_end;
+        let mut before = Vec::new();
+        let mut behind = Vec::new();
         if let Some(semicolon) = &semicolon {
-            for comment in self.comments.take_before_semicolon(semicolon) {
-                if comment.same_line && !comment.is_line {
-                    parts.push(space());
-                } else {
-                    parts.push(hard_line());
-                    own_line = true;
-                }
-                parts.push(text(comment.text));
-            }
-            after.extend(self.comments.take_trailing(semicolon));
+            before = self.comments.take_before_semicolon(semicolon);
+            behind = self.comments.take_trailing(semicolon);
+        }
+        let mut parts = Vec::new();
+        let own_line = before
+            .iter()
+            .any(|comment| !comment.same_line || comment.is_line);
+        // With comments on lines of their own above the `;`, what ended the statement's line stays
+        // on it, ahead of them.
+        let mut after = line_end;
+        if own_line {
+            parts.extend(self.render_trailing(std::mem::take(&mut after)));
+        }
+        after.extend(behind);
+        for comment in before {
+            parts.push(if comment.same_line && !comment.is_line {
+                space()
+            } else {
+                hard_line()
+            });
+            parts.push(text(comment.text));
         }
         if own_line {
             parts.push(hard_line());
