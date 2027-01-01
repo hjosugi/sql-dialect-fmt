@@ -2423,7 +2423,9 @@ version = "1.29.2"
 name = "sql-dialect-fmt-wasm"
 version = "1.29.2"
 dependencies = [
+ "sql-dialect-fmt-config",
  "sql-dialect-fmt-formatter",
+ "sql-dialect-fmt-lexer",
  "sql-dialect-fmt-test-fixtures",
 ]
 

@@ -101,6 +101,14 @@
         "title": "sql-dialect-fmt: Restart Language Server"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sqlDialectFmt.restartLanguageServer",
+          "when": "config.sqlDialectFmt.lsp.enabled"
+        }
+      ]
+    },
     "configuration": {
       "title": "Snowflake SQL (sql-dialect-fmt)",
       "properties": {
@@ -262,8 +270,8 @@
         },
         "sqlDialectFmt.useEditorIndentation": {
           "type": "boolean",
-          "default": true,
-          "markdownDescription": "Use the active editor's `editor.tabSize` for indentation. Disable to use `sqlDialectFmt.indentWidth`."
+          "default": false,
+          "markdownDescription": "Indent with the editor's `editor.tabSize`, overriding `sqlDialectFmt.indentWidth` and the project's `sql-dialect-fmt.toml`. Off, the editor indents like the command line."
         },
         "sqlDialectFmt.lsp.enabled": {
           "type": "boolean",

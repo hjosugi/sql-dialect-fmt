@@ -102,21 +102,57 @@ function readExplicitSettings(config) {
   return settings;
 }
 
-function readFormatterOptions(config, editorOptions = {}) {
-  const configuredIndent = normalizeInteger(
-    config.get("indentWidth", FORMATTER_DEFAULTS.indentWidth),
-    FORMATTER_DEFAULTS.indentWidth,
-  );
-  const useEditorIndentation = config.get("useEditorIndentation", true) !== false;
-  const editorIndent = normalizeInteger(editorOptions.tabSize, configuredIndent);
+// The `sql-dialect-fmt.toml` spelling of each formatter setting.
+const TOML_KEYS = Object.freeze({
+  dialect: "dialect",
+  lineWidth: "line_width",
+  indentWidth: "indent_width",
+  keywordCase: "keyword_case",
+  dataTypeCase: "data_type_case",
+  functionCase: "function_case",
+  identifierCase: "identifier_case",
+  selectItemLayout: "select_item_layout",
+  commaStyle: "comma_style",
+  lineEnding: "line_ending",
+  logicalOperatorNewline: "logical_operator_newline",
+  denseOperators: "dense_operators",
+  useTabs: "use_tabs",
+  newlineBeforeSemicolon: "newline_before_semicolon",
+  linesBetweenQueries: "lines_between_queries",
+  expressionWidth: "expression_width",
+});
 
+function toToml(settings) {
+  return Object.entries(TOML_KEYS)
+    .filter(([key]) => settings[key] !== undefined && settings[key] !== null)
+    .map(([key, name]) => `${name} = ${JSON.stringify(settings[key])}`)
+    .join("\n");
+}
+
+/**
+ * What the bundled formatter layers under (`base`) and over (`user`) the project's
+ * `sql-dialect-fmt.toml`, so the editor agrees with the command line unless the user says otherwise.
+ */
+function readLayers(config, editorOptions = {}, languageDialect) {
+  const explicit = readExplicitSettings(config);
+  const tabSize = normalizeInteger(editorOptions.tabSize, null);
+  if (config.get("useEditorIndentation") === true && tabSize) {
+    explicit.indentWidth = tabSize;
+  }
+  return { base: toToml({ dialect: languageDialect }), user: toToml(explicit) };
+}
+
+function readFormatterOptions(config) {
   return {
     dialect: readDialect(config),
     lineWidth: normalizeInteger(
       config.get("lineWidth", FORMATTER_DEFAULTS.lineWidth),
       FORMATTER_DEFAULTS.lineWidth,
     ),
-    indentWidth: useEditorIndentation ? editorIndent : configuredIndent,
+    indentWidth: normalizeInteger(
+      config.get("indentWidth", FORMATTER_DEFAULTS.indentWidth),
+      FORMATTER_DEFAULTS.indentWidth,
+    ),
     keywordCase: readKeywordCase(config),
     dataTypeCase: enumValue(
       config.get("dataTypeCase"),
@@ -214,4 +250,5 @@ module.exports = {
   isExplicit,
   readExplicitSettings,
   readFormatterOptions,
+  readLayers,
 };

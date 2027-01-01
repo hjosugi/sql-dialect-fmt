@@ -49,3 +49,7 @@ __pycache__/
 .codex/skills/graphify/
 .codex/hooks.json
 graphify-out/
+
+# insta writes these while a snapshot differs.
+*.pending-snap
+*.snap.new

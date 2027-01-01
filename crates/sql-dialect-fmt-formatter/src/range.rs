@@ -44,6 +44,15 @@ pub fn format_range(
         return None;
     }
 
+    // Blank space at the edges of a selection belongs to no statement: a selection of whole lines
+    // must not reach into the statement that starts on the next one.
+    let target = match source.get(target.clone()) {
+        Some(selected) if !selected.trim().is_empty() => {
+            let start = target.start + (selected.len() - selected.trim_start().len());
+            start..target.start + selected.trim_end().len()
+        }
+        _ => target,
+    };
     let statements = collect_statements(&parse.syntax());
     let mut selected = statements
         .iter()

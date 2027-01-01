@@ -18,7 +18,9 @@ default = []
 external-formatters = ["sql-dialect-fmt-formatter/external-formatters"]
 
 [dependencies]
+sql-dialect-fmt-config.workspace = true
 sql-dialect-fmt-formatter.workspace = true
+sql-dialect-fmt-lexer.workspace = true
 
 [dev-dependencies]
 sql-dialect-fmt-test-fixtures = { path = "../sql-dialect-fmt-test-fixtures" }

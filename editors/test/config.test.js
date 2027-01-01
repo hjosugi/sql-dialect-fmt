@@ -7,14 +7,25 @@ const {
   FORMATTER_DEFAULTS,
   readExplicitSettings,
   readFormatterOptions,
+  readLayers,
 } = require("../src/config");
 const config = require("./vscode-config");
 
-test("defaults are conventional and editor indentation wins", () => {
-  assert.deepEqual(readFormatterOptions(config(), { tabSize: 4, insertSpaces: true }), {
-    ...FORMATTER_DEFAULTS,
-    indentWidth: 4,
+test("with nothing set, the project file and the defaults decide", () => {
+  assert.deepEqual(readFormatterOptions(config()), FORMATTER_DEFAULTS);
+  assert.deepEqual(readLayers(config(), { tabSize: 4 }, "mysql"), {
+    base: 'dialect = "mysql"',
+    user: "",
   });
+});
+
+test("the editor's tab size overrides only when asked for", () => {
+  const layers = readLayers(
+    config({ useEditorIndentation: true, indentWidth: 3, lineWidth: 100 }),
+    { tabSize: 8 },
+  );
+  assert.deepEqual(layers, { base: "", user: "line_width = 100\nindent_width = 8" });
+  assert.equal(readLayers(config({ indentWidth: 3 }), { tabSize: 8 }).user, "indent_width = 3");
 });
 
 test("every public style setting is normalized", () => {
@@ -24,7 +35,6 @@ test("every public style setting is normalized", () => {
         dialect: "databricks",
         lineWidth: 120,
         indentWidth: 3,
-        useEditorIndentation: false,
         keywordCase: "lower",
         dataTypeCase: "upper",
         functionCase: "lower",
@@ -39,7 +49,6 @@ test("every public style setting is normalized", () => {
         linesBetweenQueries: 2,
         expressionWidth: 40,
       }),
-      { tabSize: 8 },
     ),
     {
       dialect: "databricks",

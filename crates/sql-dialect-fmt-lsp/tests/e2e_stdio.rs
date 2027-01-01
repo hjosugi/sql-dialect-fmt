@@ -682,6 +682,38 @@ fn explicit_indent_width_wins_when_editor_indentation_is_disabled() {
 }
 
 #[test]
+fn the_project_file_beats_the_tab_size_and_a_broken_one_is_reported() {
+    let project = std::env::temp_dir().join(format!("sql-dialect-fmt-lsp-{}", std::process::id()));
+    std::fs::create_dir_all(&project).unwrap();
+    let config = project.join("sql-dialect-fmt.toml");
+    std::fs::write(&config, "indent_width = 3\n").unwrap();
+    let uri = file_uri(&project.join("a.sql"));
+    let (mut server, _) = Server::start(json!({}), json!({}));
+    did_open(&mut server, &uri, 1, "select a from t");
+    server.notification("textDocument/publishDiagnostics");
+    let params = json!({
+        "textDocument": { "uri": uri },
+        "options": { "tabSize": 8, "insertSpaces": true },
+    });
+
+    let edits = server.request("textDocument/formatting", params.clone());
+    assert_eq!(edits[0]["newText"], "SELECT\n   a\nFROM t;\n");
+
+    std::fs::write(&config, "indnt_width = 3\n").unwrap();
+    assert_eq!(
+        server.request("textDocument/formatting", params),
+        json!([]),
+        "a broken file must not turn into a reformat with the defaults"
+    );
+    let warning = server.notification("window/showMessage");
+    let message = warning["message"].as_str().unwrap_or_default();
+    assert!(message.contains("indnt_width"), "{warning}");
+
+    server.shutdown();
+    std::fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
 fn messages_between_shutdown_and_exit_do_not_fail_the_server() {
     let (mut server, _) = Server::start(json!({}), json!({}));
     assert_eq!(server.request("shutdown", Value::Null), Value::Null);

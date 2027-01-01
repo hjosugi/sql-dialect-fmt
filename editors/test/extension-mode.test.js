@@ -14,6 +14,7 @@ function harness() {
   const documentProviders = [];
   const rangeProviders = [];
   const logs = [];
+  const warnings = [];
   const clients = [];
   let configurationListener;
   let failNextStart = false;
@@ -81,8 +82,15 @@ function harness() {
         configurationListener = listener;
         return new Disposable();
       },
+      onDidChangeTextDocument: () => new Disposable(),
+      onDidCloseTextDocument: () => new Disposable(),
     },
     window: {
+      setStatusBarMessage() {},
+      showWarningMessage(message) {
+        warnings.push(message);
+        return Promise.resolve(undefined);
+      },
       createOutputChannel(_name, options) {
         const channel = { appendLine: (message) => logs.push(message), dispose() {} };
         return options?.log ? Object.assign(channel, { info() {}, warn() {}, error() {} }) : channel;
@@ -98,6 +106,7 @@ function harness() {
       executeCommand() {},
     },
     languages: {
+      createDiagnosticCollection: () => ({ set() {}, delete() {}, clear() {}, dispose() {} }),
       registerDocumentFormattingEditProvider(_selector, provider) {
         return registration(documentProviders, provider);
       },
@@ -125,6 +134,7 @@ function harness() {
     },
     languageclient,
     logs,
+    warnings,
     rangeProviders,
     settings,
     triggerConfigurationChange(key = "lsp.enabled") {
@@ -258,7 +268,8 @@ test("a running server is restarted only when a setting it was given changes", a
     mock.settings["lsp.enabled"] = true;
     extension.activate(context);
     await waitFor(() => mock.clients[0]?.started, "language client did not start");
-    assert.deepEqual(mock.clients[0].initializationOptions, { sqlDialectFmt: {} });
+    const unset = { useEditorIndentation: false };
+    assert.deepEqual(mock.clients[0].initializationOptions, { sqlDialectFmt: unset });
 
     mock.triggerConfigurationChange("lineWidth"); // Changed event, same effective settings.
     await settle();
@@ -271,7 +282,9 @@ test("a running server is restarted only when a setting it was given changes", a
     await settle();
     assert.equal(mock.clients.length, 2, "the second event had nothing left to apply");
     assert.ok(mock.clients[0].disposed);
-    assert.deepEqual(mock.clients[1].initializationOptions, { sqlDialectFmt: { lineWidth: 120 } });
+    assert.deepEqual(mock.clients[1].initializationOptions, {
+      sqlDialectFmt: { ...unset, lineWidth: 120 },
+    });
   });
 });
 
@@ -320,12 +333,17 @@ test("a server that never answers is killed and formatting falls back", async (t
     mock.hangStart();
     extension.activate(context);
     await settle();
-    assert.equal(mock.documentProviders.length, 0);
+    assert.equal(mock.documentProviders.length, 1, "no formatter while the server is starting");
 
+    // The library reports the failure it is about to see; none of that may reach the user.
+    const reported = [];
+    mock.clients[0].error = (...args) => reported.push(args);
     expire();
-    await waitFor(() => mock.documentProviders.length === 1, "no formatter after the timeout");
+    await waitFor(() => mock.clients[0].disposed, "the hung client was not disposed");
+    assert.equal(mock.documentProviders.length, 1);
     assert.ok(mock.clients[0].killed, "the hung server was left running");
-    assert.ok(mock.logs.some((line) => line.includes("no answer within 10 seconds")));
+    assert.equal(mock.warnings.length, 1);
+    assert.ok(mock.warnings[0].includes("no answer within 10 seconds"));
 
     mock.triggerConfigurationChange("lsp.path");
     await waitFor(() => mock.clients[1]?.started, "later changes are still held up");

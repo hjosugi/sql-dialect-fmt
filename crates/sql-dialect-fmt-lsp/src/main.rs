@@ -19,7 +19,7 @@ use lsp_server::{
 };
 use lsp_types::notification::{
     DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Exit,
-    Notification as _, PublishDiagnostics,
+    Notification as _, PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
@@ -34,12 +34,12 @@ use lsp_types::{
     DocumentOnTypeFormattingOptions, DocumentOnTypeFormattingParams, DocumentRangeFormattingParams,
     DocumentSymbolOptions, DocumentSymbolParams, DocumentSymbolResponse, FoldingRange,
     FoldingRangeParams, FormattingOptions, Hover, HoverParams, HoverProviderCapability,
-    InitializeParams, OneOf, Position, PositionEncodingKind, PublishDiagnosticsParams, Range,
-    SemanticTokens, SemanticTokensDeltaParams, SemanticTokensFullDeltaResult, SemanticTokensLegend,
-    SemanticTokensOptions, SemanticTokensParams, SemanticTokensRangeParams,
+    InitializeParams, MessageType, OneOf, Position, PositionEncodingKind, PublishDiagnosticsParams,
+    Range, SemanticTokens, SemanticTokensDeltaParams, SemanticTokensFullDeltaResult,
+    SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams, SemanticTokensRangeParams,
     SemanticTokensRangeResult, SemanticTokensServerCapabilities, ServerCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri, WorkDoneProgressOptions,
-    WorkspaceEdit,
+    ShowMessageParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
+    WorkDoneProgressOptions, WorkspaceEdit,
 };
 use serde::Deserialize;
 use sql_dialect_fmt_config::Config;
@@ -108,6 +108,7 @@ struct ServerState {
     editor: FormatterSettings,
     position_encoding: NegotiatedPositionEncoding,
     semantic_result_seq: u64,
+    reported_config_problem: Option<String>,
 }
 
 impl ServerState {
@@ -116,6 +117,7 @@ impl ServerState {
             editor: FormatterSettings::default(),
             position_encoding: position_encoding_from_client(params),
             semantic_result_seq: 0,
+            reported_config_problem: None,
         };
         if let Some(settings) = &params.initialization_options {
             state.apply_settings(settings);
@@ -443,12 +445,20 @@ fn apply_editor_format(options: &mut FormatOptions, settings: &FormatterSettings
     }
 }
 
+/// Take the indentation width from the formatting request. Unless the client says which it wants,
+/// that applies only where neither the project file nor the editor settings chose one, so that the
+/// editor agrees with the command line.
 fn apply_request_indentation(
     options: &mut FormatOptions,
     request: &FormattingOptions,
     settings: &FormatterSettings,
+    uri: &Uri,
 ) {
-    if settings.use_editor_indentation.unwrap_or(true) && request.insert_spaces {
+    let use_editor = settings.use_editor_indentation.unwrap_or_else(|| {
+        settings.indent_width.is_none()
+            && discover_config(uri).is_none_or(|config| config.indent_width.is_none())
+    });
+    if use_editor && request.insert_spaces {
         options.indent_width = (request.tab_size as usize).max(1);
     }
 }
@@ -661,8 +671,24 @@ fn main_loop(
                 if request.method == Shutdown::METHOD {
                     return shut_down(&connection, request.id);
                 }
+                let problem = formatting_config_problem(&request);
                 let response = handle_request(request, &docs, state);
                 connection.sender.send(Message::Response(response))?;
+                if let Some(problem) = problem {
+                    // Once per mistake: formatting on save must not repeat it every time.
+                    if state.reported_config_problem.as_ref() != Some(&problem) {
+                        connection
+                            .sender
+                            .send(Message::Notification(Notification::new(
+                                ShowMessage::METHOD.to_string(),
+                                ShowMessageParams {
+                                    typ: MessageType::WARNING,
+                                    message: format!("sql-dialect-fmt: not formatted: {problem}"),
+                                },
+                            )))?;
+                        state.reported_config_problem = Some(problem);
+                    }
+                }
             }
             Message::Notification(notification) => {
                 handle_notification(&connection, notification, &mut docs, state)?;
@@ -754,6 +780,26 @@ fn handle_request(request: Request, docs: &Docs, state: &mut ServerState) -> Res
     }
 }
 
+/// Why the project configuration cannot be applied to a formatting request, if it cannot.
+fn formatting_config_problem(request: &Request) -> Option<String> {
+    if ![
+        Formatting::METHOD,
+        RangeFormatting::METHOD,
+        OnTypeFormatting::METHOD,
+    ]
+    .contains(&request.method.as_str())
+    {
+        return None;
+    }
+    let uri = request.params.pointer("/textDocument/uri")?.as_str()?;
+    config_problem(&uri.parse().ok()?)
+}
+
+fn config_problem(uri: &Uri) -> Option<String> {
+    let config_path = sql_dialect_fmt_config::discover(&uri_to_path(uri)?)?;
+    Config::load(&config_path).err()
+}
+
 fn formatting(
     params: DocumentFormattingParams,
     docs: &Docs,
@@ -762,8 +808,16 @@ fn formatting(
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
     };
+    if config_problem(&params.text_document.uri).is_some() {
+        return Vec::new();
+    }
     let mut options = state.effective_options(&params.text_document.uri, docs);
-    apply_request_indentation(&mut options, &params.options, &state.editor);
+    apply_request_indentation(
+        &mut options,
+        &params.options,
+        &state.editor,
+        &params.text_document.uri,
+    );
     format_edits_with_encoding(&document.text, &options, state.position_encoding)
 }
 
@@ -775,8 +829,16 @@ fn range_formatting(
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
     };
+    if config_problem(&params.text_document.uri).is_some() {
+        return Vec::new();
+    }
     let mut options = state.effective_options(&params.text_document.uri, docs);
-    apply_request_indentation(&mut options, &params.options, &state.editor);
+    apply_request_indentation(
+        &mut options,
+        &params.options,
+        &state.editor,
+        &params.text_document.uri,
+    );
     format_range_edits_with_encoding(
         &document.text,
         params.range,
@@ -794,8 +856,11 @@ fn on_type_formatting(
     let Some(document) = docs.get(uri) else {
         return Vec::new();
     };
+    if config_problem(uri).is_some() {
+        return Vec::new();
+    }
     let mut options = state.effective_options(uri, docs);
-    apply_request_indentation(&mut options, &params.options, &state.editor);
+    apply_request_indentation(&mut options, &params.options, &state.editor, uri);
     on_type_formatting_edits_with_encoding(
         &document.text,
         params.text_document_position.position,
@@ -1111,6 +1176,7 @@ mod tests {
             editor: FormatterSettings::default(),
             position_encoding: NegotiatedPositionEncoding::Utf16,
             semantic_result_seq: 0,
+            reported_config_problem: None,
         }
     }
 

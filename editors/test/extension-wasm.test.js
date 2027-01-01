@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const Module = require("node:module");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -11,6 +13,8 @@ const EDITORS_DIR = path.resolve(__dirname, "..");
 
 function vscodeMock(settings = {}) {
   const documentProviders = [];
+  const problems = new Map();
+  const errors = [];
   const rangeProviders = [];
 
   class Disposable {
@@ -26,8 +30,17 @@ function vscodeMock(settings = {}) {
     }
   }
 
+  class Diagnostic {
+    constructor(range, message, severity) {
+      Object.assign(this, { range, message, severity });
+    }
+  }
+
   return {
     api: {
+      Diagnostic,
+      DiagnosticSeverity: { Warning: 1 },
+      Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
       Disposable,
       Range,
       TextEdit: {
@@ -39,8 +52,9 @@ function vscodeMock(settings = {}) {
         createOutputChannel() {
           return { appendLine() {}, dispose() {} };
         },
+        setStatusBarMessage() {},
         showErrorMessage(message) {
-          throw new Error(`unexpected VS Code error: ${message}`);
+          errors.push(message);
         },
       },
       workspace: {
@@ -50,6 +64,8 @@ function vscodeMock(settings = {}) {
         onDidChangeConfiguration() {
           return new Disposable();
         },
+        onDidChangeTextDocument: () => new Disposable(),
+        onDidCloseTextDocument: () => new Disposable(),
       },
       commands: {
         registerCommand() {
@@ -58,6 +74,12 @@ function vscodeMock(settings = {}) {
         executeCommand() {},
       },
       languages: {
+        createDiagnosticCollection: () => ({
+          set: (uri, notes) => problems.set(uri, notes),
+          delete: (uri) => problems.delete(uri),
+          clear: () => problems.clear(),
+          dispose() {},
+        }),
         registerDocumentFormattingEditProvider(_selector, provider) {
           documentProviders.push(provider);
           return new Disposable();
@@ -70,6 +92,8 @@ function vscodeMock(settings = {}) {
     },
     documentProviders,
     rangeProviders,
+    problems,
+    errors,
   };
 }
 
@@ -120,8 +144,8 @@ test("bundled provider applies the complete VS Code format configuration through
   const input = "SELECT customer_id,customer_name FROM customers";
   const expected =
     "select\n" +
-    "      customer_id\n" +
-    "    , customer_name\n" +
+    "    customer_id\n" +
+    "  , customer_name\n" +
     "from customers;\n";
   const document = {
     getText() {
@@ -183,12 +207,74 @@ test("with nothing set, the language mode picks the dialect and blank lines surv
   // `#` starts a comment in MySQL and is a syntax error in Snowflake.
   assert.equal(
     await format("sql-mysql", "select a # note\nfrom t;\n"),
-    "SELECT\n    a # note\nFROM t;\n",
+    "SELECT\n  a # note\nFROM t;\n",
   );
   assert.equal(
     await format("snowflake-sql", "select 1;\n\nselect 2;\n"),
-    "SELECT\n    1;\n\nSELECT\n    2;\n",
+    "SELECT\n  1;\n\nSELECT\n  2;\n",
   );
+
+  await extension.deactivate();
+  for (const subscription of context.subscriptions) {
+    subscription.dispose?.();
+  }
+});
+
+test("the project file is followed, mistakes are shown, and selections stay whole", async (t) => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "sql-dialect-fmt-"));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(project, "models"));
+  const config = path.join(project, "sql-dialect-fmt.toml");
+  fs.writeFileSync(config, 'indent_width = 3\nkeyword_case = "lower"\n');
+
+  const mock = vscodeMock();
+  const extension = loadBundle(mock);
+  const context = {
+    subscriptions: [],
+    asAbsolutePath: (relativePath) => path.join(EDITORS_DIR, relativePath),
+  };
+  extension.activate(context);
+  await waitFor(() => mock.documentProviders.length === 1);
+
+  const open = (text) => ({
+    languageId: "snowflake-sql",
+    uri: { scheme: "file", fsPath: path.join(project, "models", "a.sql") },
+    getText: () => text,
+    offsetAt: (position) => position.offset,
+    positionAt: (offset) => ({ offset, line: text.slice(0, offset).split("\n").length - 1 }),
+  });
+  const format = async (text, selection) => {
+    const options = { insertSpaces: true, tabSize: 4 };
+    const edits = selection
+      ? await mock.rangeProviders[0].provideDocumentRangeFormattingEdits(
+          open(text),
+          { start: { offset: selection[0] }, end: { offset: selection[1] } },
+          options,
+        )
+      : await mock.documentProviders[0].provideDocumentFormattingEdits(open(text), options);
+    return edits.length === 0 ? text : edits[0].newText;
+  };
+
+  assert.equal(await format("SELECT a FROM t;\n"), "select\n   a\nfrom t;\n");
+
+  // A multi-byte character before the selection: byte and UTF-16 offsets differ.
+  const nested = "select 'é';\nselect * from t where x in (\n  select y from u\n);\n";
+  const at = nested.indexOf("select y");
+  const reflowed = await format(nested, [at, at + "select y from u".length]);
+  assert.notEqual(reflowed, nested);
+  assert.ok(reflowed.startsWith("select 'é';\nselect\n"), reflowed);
+  assert.equal(reflowed.split(";").length, 3, reflowed);
+
+  const typo = "-- é\nupdate t set a = 1 wehre id = 2;\n";
+  assert.equal(await format(typo), typo);
+  const [notes] = [...mock.problems.values()];
+  assert.equal(notes[0].range.start.offset, typo.indexOf("wehre"));
+
+  fs.writeFileSync(config, "indent_widht = 3\n");
+  assert.equal(await format("select 1;\n"), "select 1;\n");
+  assert.equal(await format("select 1;\n"), "select 1;\n");
+  assert.equal(mock.errors.length, 1, "one popup per mistake");
+  assert.match(mock.errors[0], /sql-dialect-fmt\.toml.*indent_widht/s);
 
   await extension.deactivate();
   for (const subscription of context.subscriptions) {

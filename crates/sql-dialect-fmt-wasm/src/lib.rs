@@ -7,13 +7,15 @@
 
 use std::{cell::RefCell, mem, ptr, slice, str};
 
+use sql_dialect_fmt_config::Config;
 use sql_dialect_fmt_formatter::{
-    format, CommaStyle, Dialect, FormatOptions, KeywordCase, LineEnding, LogicalOperatorNewline,
-    SelectItemLayout,
+    format, format_range, format_with_diagnostics, CommaStyle, Dialect, FormatOptions, KeywordCase,
+    LineEnding, LogicalOperatorNewline, SelectItemLayout,
 };
 
 thread_local! {
     static LAST_RESULT: RefCell<Option<Box<[u8]>>> = const { RefCell::new(None) };
+    static NOTES: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Allocate a writable byte buffer in Wasm memory.
@@ -254,7 +256,46 @@ fn format_bytes_with_options_v2(
         return 1;
     };
 
-    let options = FormatOptions::default()
+    let options = options_v2(
+        line_width,
+        indent_width,
+        keyword_case,
+        select_item_layout,
+        comma_style,
+        line_ending,
+        dialect,
+        data_type_case,
+        function_case,
+        identifier_case,
+        logical_operator_newline,
+        flags,
+        lines_between_queries,
+        expression_width,
+    );
+
+    store_last_result(format(source, &options).into_bytes().into_boxed_slice());
+    0
+}
+
+/// Decode the v2 option words, in the order of [`sql_dialect_fmt_format_with_options_v2`].
+#[allow(clippy::too_many_arguments)]
+fn options_v2(
+    line_width: u32,
+    indent_width: u32,
+    keyword_case: u32,
+    select_item_layout: u32,
+    comma_style: u32,
+    line_ending: u32,
+    dialect: u32,
+    data_type_case: u32,
+    function_case: u32,
+    identifier_case: u32,
+    logical_operator_newline: u32,
+    flags: u32,
+    lines_between_queries: u32,
+    expression_width: u32,
+) -> FormatOptions {
+    FormatOptions::default()
         .with_line_width(line_width.max(1) as usize)
         .with_indent_width(indent_width.clamp(1, 16) as usize)
         .with_keyword_case(keyword_case_from_u32(keyword_case))
@@ -270,10 +311,118 @@ fn format_bytes_with_options_v2(
         .with_use_tabs(flags & 2 != 0)
         .with_newline_before_semicolon(flags & 4 != 0)
         .with_lines_between_queries(optional_usize(lines_between_queries))
-        .with_expression_width(optional_usize(expression_width));
+        .with_expression_width(optional_usize(expression_width))
+}
 
-    store_last_result(format(source, &options).into_bytes().into_boxed_slice());
+/// Format a document the way the command line formats it inside its project.
+///
+/// `ptr..ptr + len` holds the source. `layers_ptr..layers_ptr + layers_len` holds
+/// `sql-dialect-fmt.toml` documents separated by NUL bytes, applied in order over the defaults:
+/// what the editor suggests, the project's file, what the user set. With `start != u32::MAX` only
+/// the statements touching the byte range `start..end` are reformatted.
+///
+/// Returns:
+/// - `0`: the result is the whole document; `sql_dialect_fmt_notes_*` holds why anything was left
+///   unformatted, one `start\tend\tmessage` line per problem.
+/// - `1`: invalid UTF-8 or range; no result is stored.
+/// - `2`: a layer is not a valid configuration; the result is the explanation.
+///
+/// # Safety
+///
+/// Both pointer and length pairs must describe initialized bytes in Wasm memory for the duration
+/// of the call.
+#[no_mangle]
+pub unsafe extern "C" fn sql_dialect_fmt_format_project_v1(
+    ptr: u32,
+    len: u32,
+    layers_ptr: u32,
+    layers_len: u32,
+    start: u32,
+    end: u32,
+) -> u32 {
+    let bytes = slice::from_raw_parts(ptr as *const u8, len as usize);
+    let layers = slice::from_raw_parts(layers_ptr as *const u8, layers_len as usize);
+    let range = (start != u32::MAX).then_some(start as usize..end as usize);
+    format_project(bytes, layers, range)
+}
+
+/// The safe core of the project ABI.
+fn format_project(bytes: &[u8], layers: &[u8], range: Option<std::ops::Range<usize>>) -> u32 {
+    clear_last_result();
+    store_notes(String::new());
+
+    let (Ok(source), Ok(layers)) = (str::from_utf8(bytes), str::from_utf8(layers)) else {
+        return 1;
+    };
+    let mut options = FormatOptions::default();
+    for layer in layers.split('\0') {
+        match Config::parse(layer) {
+            Ok(config) => config.apply_to(&mut options),
+            Err(error) => {
+                store_last_result(error.into_bytes().into_boxed_slice());
+                return 2;
+            }
+        }
+    }
+
+    let whole = format_with_diagnostics(source, &options);
+    let mut notes: Vec<(usize, usize, String)> = whole
+        .parse_errors
+        .iter()
+        .map(|error| {
+            let range = error.range();
+            (range.start, range.end, error.message.clone())
+        })
+        .collect();
+    if notes.is_empty() && whole.formatted == source {
+        notes.extend(
+            sql_dialect_fmt_lexer::tokenize_for_dialect(source, options.dialect)
+                .errors
+                .iter()
+                .map(|error| {
+                    let range = error.range();
+                    (range.start, range.end, error.message.clone())
+                }),
+        );
+    }
+    store_notes(
+        notes
+            .iter()
+            .map(|(start, end, message)| format!("{start}\t{end}\t{message}\n"))
+            .collect(),
+    );
+
+    let result = match range {
+        None => whole.formatted,
+        Some(range) => {
+            if source.get(range.clone()).is_none() {
+                return 1;
+            }
+            let mut result = source.to_string();
+            if let Some(edit) = format_range(source, range, &options) {
+                result.replace_range(edit.range, &edit.new_text);
+            }
+            result
+        }
+    };
+    store_last_result(result.into_bytes().into_boxed_slice());
     0
+}
+
+/// Pointer to the notes of the last `sql_dialect_fmt_format_project_v1` call.
+#[no_mangle]
+pub extern "C" fn sql_dialect_fmt_notes_ptr() -> u32 {
+    NOTES.with(|notes| notes.borrow().as_ptr() as u32)
+}
+
+/// Byte length of those notes.
+#[no_mangle]
+pub extern "C" fn sql_dialect_fmt_notes_len() -> u32 {
+    NOTES.with(|notes| notes.borrow().len() as u32)
+}
+
+fn store_notes(text: String) {
+    NOTES.with(|notes| *notes.borrow_mut() = text);
 }
 
 /// Decode an optional `usize` argument: `u32::MAX` means "not set".
@@ -394,6 +543,45 @@ mod tests {
         javascript_routine_trailing_whitespace_input,
         JAVASCRIPT_ROUTINE_TRAILING_WHITESPACE_EXPECTED,
     };
+
+    #[test]
+    fn range_formatting_returns_the_whole_document_with_whole_statements_reflowed() {
+        let source = "select  1;\nselect a from t where x in (\n  select y from u\n);\n";
+        let at = source.find("select y").unwrap();
+        assert_eq!(format_project(source.as_bytes(), b"", Some(at..at + 8)), 0);
+        let out = String::from_utf8(last_result_bytes()).unwrap();
+        assert!(out.starts_with("select  1;\nSELECT\n"), "{out}");
+        assert_eq!(out.matches(';').count(), 2, "{out}");
+        // A selection of the first line, newline included, stops there.
+        assert_eq!(format_project(source.as_bytes(), b"", Some(0..11)), 0);
+        let out = String::from_utf8(last_result_bytes()).unwrap();
+        assert!(out.ends_with(&source[11..]), "{out}");
+        clear_last_result();
+    }
+
+    #[test]
+    fn project_layers_apply_in_order_and_problems_are_reported() {
+        let layers =
+            b"dialect = 'databricks'\0indent_width = 4\nkeyword_case = 'lower'\0indent_width = 3";
+        assert_eq!(format_project(b"SELECT a FROM t;", layers, None), 0);
+        assert_eq!(last_result_bytes(), b"select\n   a\nfrom t;\n");
+        assert_eq!(sql_dialect_fmt_notes_len(), 0);
+
+        let typo = "update t set a = 1 wehre id = 2;";
+        assert_eq!(format_project(typo.as_bytes(), b"", None), 0);
+        assert_eq!(last_result_bytes(), typo.as_bytes());
+        NOTES.with(|notes| {
+            let notes = notes.borrow();
+            let mut fields = notes.lines().next().expect("a note").split('\t');
+            let start: usize = fields.next().unwrap().parse().unwrap();
+            assert_eq!(&typo[start..start + 5], "wehre");
+        });
+
+        assert_eq!(format_project(b"select 1;", b"\0indnt_width = 4", None), 2);
+        let why = String::from_utf8(last_result_bytes()).unwrap();
+        assert!(why.contains("indnt_width"), "{why}");
+        clear_last_result();
+    }
 
     fn last_result_bytes() -> Vec<u8> {
         let ptr = last_result_ptr();
