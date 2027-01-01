@@ -395,7 +395,11 @@ fn statement_has_leading_blank_line(stmt: &SyntaxNode) -> bool {
                 saw_newline = true;
                 line_has_content = false;
             }
+            // An empty line after a comment on its own line belongs to that comment.
             kind if kind.is_comment() => {
+                if saw_newline {
+                    return false;
+                }
                 line_has_content = true;
             }
             _ => break,

@@ -437,3 +437,12 @@ fn comments_around_a_block_semicolon_keep_their_order() {
         "BEGIN\n  RETURN 1 -- a\n  -- b\n  ; -- c\nEND;\n"
     );
 }
+
+#[test]
+fn an_empty_line_between_two_comments_is_not_added_above_them() {
+    assert_eq!(
+        stable("select 1;\n-- a\n\n-- b\nselect 2;\n"),
+        "SELECT\n  1;\n-- a\n\n-- b\nSELECT\n  2;\n"
+    );
+    stable("S;\n--\n\n--\n;S");
+}
