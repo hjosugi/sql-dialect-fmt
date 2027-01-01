@@ -4,9 +4,8 @@
 
 # Snowflake SQL
 
-Format SQL on save the same way your CI checks it: a formatter and syntax highlighting for
-Snowflake SQL (and 20 other dialects) that runs on your machine and follows your team's
-`sql-dialect-fmt.toml`.
+Format SQL the same way your CI checks it: a formatter and syntax highlighting for Snowflake SQL
+(and 20 other dialects) that runs on your machine and follows your team's `sql-dialect-fmt.toml`.
 
 ![Snowflake SQL syntax highlighting](https://raw.githubusercontent.com/hjosugi/sql-dialect-fmt/main/editors/images/syntax-highlighting.png)
 
@@ -91,28 +90,30 @@ listed in **Problems** until it is fixed.
 
 ## Settings
 
+Every name below starts with `sqlDialectFmt.`.
+
 | Setting | `sql-dialect-fmt.toml` key | Default | Description |
 | --- | --- | --- | --- |
-| `sqlDialectFmt.dialect` | `dialect` | empty | SQL dialect. Empty follows the file's language mode (`.sql` is Snowflake). |
-| `sqlDialectFmt.lineWidth` | `line_width` | `80` | Target line width before wrapping. |
-| `sqlDialectFmt.indentWidth` | `indent_width` | `2` | Spaces per indent level. |
-| `sqlDialectFmt.useEditorIndentation` | | `false` | Indent with the editor's `tabSize` instead, even under a project file. |
-| `sqlDialectFmt.keywordCase` | `keyword_case` | `upper` | `upper`, `lower`, or `preserve` SQL keywords. |
-| `sqlDialectFmt.selectItemLayout` | `select_item_layout` | `vertical` | One SELECT item per line, or `auto` to fit the width. |
-| `sqlDialectFmt.commaStyle` | `comma_style` | `trailing` | `trailing` or `leading` commas when lists wrap. |
-| `sqlDialectFmt.linesBetweenQueries` | `lines_between_queries` | unset | Exactly this many empty lines between statements. Unset keeps yours (at most one). |
-| `sqlDialectFmt.logicalOperatorNewline` | `logical_operator_newline` | `before` | `AND`/`OR` at the start or the end of a wrapped line. |
-| `sqlDialectFmt.functionCase` | `function_case` | `preserve` | Case of function names. |
-| `sqlDialectFmt.dataTypeCase` | `data_type_case` | `preserve` | Case of data types. |
-| `sqlDialectFmt.identifierCase` | `identifier_case` | `preserve` | Case of unquoted table and column names. |
-| `sqlDialectFmt.expressionWidth` | `expression_width` | unset | Wrap a bracketed list longer than this. |
-| `sqlDialectFmt.denseOperators` | `dense_operators` | `false` | No spaces around operators. |
-| `sqlDialectFmt.newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` on its own line. |
-| `sqlDialectFmt.useTabs` | `use_tabs` | `false` | Indent with tabs. |
-| `sqlDialectFmt.lineEnding` | `line_ending` | `auto` | Keep the file's line endings, or force `lf` / `crlf`. |
-| `sqlDialectFmt.lsp.enabled` | | `false` | Use the `sql-dialect-fmt-lsp` language server (below). |
-| `sqlDialectFmt.lsp.path` | | `""` | Path to `sql-dialect-fmt-lsp`; empty looks it up on `PATH`. |
-| `sqlDialectFmt.lint` | | `{}` | Which warnings the language server shows: `enabled`, `deleteWithoutWhere`, `updateWithoutWhere`, `commaJoin`, `selectWildcard`, `orderByOrdinal`, `largeInList`, `largeInListThreshold`, `unsupportedEmbeddedLanguage`. |
+| `dialect` | `dialect` | empty | SQL dialect. Empty follows the file's language mode (`.sql` is Snowflake). |
+| `lineWidth` | `line_width` | `80` | Target line width before wrapping. |
+| `indentWidth` | `indent_width` | `2` | Spaces per indent level. |
+| `useEditorIndentation` | | `false` | Indent with the editor's `tabSize` instead, even under a project file. |
+| `keywordCase` | `keyword_case` | `upper` | `upper`, `lower`, or `preserve` SQL keywords. |
+| `selectItemLayout` | `select_item_layout` | `vertical` | One SELECT item per line, or `auto` to fit the width. |
+| `commaStyle` | `comma_style` | `trailing` | `trailing` or `leading` commas when lists wrap. |
+| `linesBetweenQueries` | `lines_between_queries` | unset | Exactly this many empty lines between statements. Unset keeps yours (at most one). |
+| `logicalOperatorNewline` | `logical_operator_newline` | `before` | `AND`/`OR` at the start or the end of a wrapped line. |
+| `functionCase` | `function_case` | `preserve` | Case of function names. |
+| `dataTypeCase` | `data_type_case` | `preserve` | Case of data types. |
+| `identifierCase` | `identifier_case` | `preserve` | Case of unquoted table and column names. |
+| `expressionWidth` | `expression_width` | unset | Wrap a bracketed list longer than this. |
+| `denseOperators` | `dense_operators` | `false` | No spaces around operators. |
+| `newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` on its own line. |
+| `useTabs` | `use_tabs` | `false` | Indent with tabs. |
+| `lineEnding` | `line_ending` | `auto` | Keep the file's line endings, or force `lf` / `crlf`. |
+| `lsp.enabled` | | `false` | Use the `sql-dialect-fmt-lsp` language server (below). |
+| `lsp.path` | | `""` | Path to `sql-dialect-fmt-lsp`; empty looks it up on `PATH`. |
+| `lint` | | `{}` | Which warnings the language server shows: `enabled`, `deleteWithoutWhere`, `updateWithoutWhere`, `commaJoin`, `selectWildcard`, `orderByOrdinal`, `largeInList`, `largeInListThreshold`, `unsupportedEmbeddedLanguage`. |
 
 ## Language server (optional)
 
@@ -126,7 +127,7 @@ semantic highlighting, the outline, folding, and on-type formatting, the extensi
 
 While it runs it also formats, with the same rules as above; what it leaves as written is
 underlined and listed in **Problems**. If it is enabled but missing or fails to start, a warning
-says why and the built-in formatter is used. The `sqlDialectFmt.lint.*` settings turn individual
+says why and the built-in formatter is used. The `sqlDialectFmt.lint` setting turns individual
 warnings on or off.
 
 This extension does not execute SQL or connect to any account.

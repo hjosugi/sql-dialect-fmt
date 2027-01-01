@@ -76,6 +76,8 @@ let wasmProviderRegistrations = [];
 let modeTransition = Promise.resolve();
 let serverSettings = ""; // What the running server was started with.
 let problemCollection = null; // Why the bundled formatter left something as written.
+// Documents that have had notes: an undo can bring back what one was about.
+const noted = new Set();
 let lastConfigError = "";
 let lastServerWarning = "";
 
@@ -98,15 +100,12 @@ function activate(context) {
       if (event.contentChanges.length === 0) {
         return;
       }
-      if (path.basename(document.uri.fsPath ?? "") === PROJECT_CONFIG_NAME) {
+      if (isProjectConfig(document)) {
         problemCollection.delete(document.uri);
         return;
       }
       cancelRecheck(document.uri);
-      if (
-        problemCollection.has(document.uri) &&
-        document.getText().length <= RECHECK_MAX_LENGTH
-      ) {
+      if (noted.has(String(document.uri)) && document.getText().length <= RECHECK_MAX_LENGTH) {
         rechecks.set(
           String(document.uri),
           setTimeout(() => recheck(context, document), RECHECK_DELAY_MS),
@@ -115,12 +114,15 @@ function activate(context) {
     }),
     vscode.workspace.onDidSaveTextDocument((document) => {
       cancelRecheck(document.uri);
-      if (problemCollection.has(document.uri)) {
+      if (isProjectConfig(document)) {
+        checkProjectConfig(context, document);
+      } else if (noted.has(String(document.uri))) {
         recheck(context, document);
       }
     }),
     vscode.workspace.onDidCloseTextDocument((document) => {
       cancelRecheck(document.uri);
+      noted.delete(String(document.uri));
       problemCollection.delete(document.uri);
     }),
     new vscode.Disposable(() => {
@@ -485,6 +487,28 @@ async function readProjectConfig(uri) {
   }
 }
 
+function isProjectConfig(document) {
+  return path.basename(document.uri.fsPath ?? "") === PROJECT_CONFIG_NAME;
+}
+
+/** A mistake in the project file shows as soon as it is saved, and goes once it is fixed. */
+async function checkProjectConfig(context, document) {
+  if (lspClient) {
+    return;
+  }
+  try {
+    await readExclude(context, document.getText()); // Reads the whole file to get at one key.
+    problemCollection.delete(document.uri);
+    lastConfigError = "";
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      reportConfigError({ file: document.uri.fsPath }, error);
+    } else {
+      log(`could not check ${document.uri}: ${messageOf(error)}`);
+    }
+  }
+}
+
 /** The settings page, or the project's file when that is what decides the style. */
 async function openSettings() {
   const document = vscode.window.activeTextEditor?.document;
@@ -493,7 +517,7 @@ async function openSettings() {
     if (project) {
       await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(project.file));
       vscode.window.setStatusBarMessage(
-        "sql-dialect-fmt: this file's style is decided by sql-dialect-fmt.toml",
+        `sql-dialect-fmt: the style of ${path.basename(document.uri.fsPath ?? "this file")} is decided by sql-dialect-fmt.toml`,
         8000,
       );
       return;
@@ -535,7 +559,35 @@ async function runBundled(context, document, editorOptions, range, found) {
     problemCollection.delete(vscode.Uri.file(project.file)); // It reads now.
   }
   lastConfigError = "";
-  return { original, result, input, hint: dialectHint(document, config, project) };
+  const differs = await readDifferently(context, document, config, input, result);
+  return { original, result, input, differs, hint: dialectHint(document, config, project) };
+}
+
+/**
+ * The command line reads neither the language mode nor the editor settings. Where the dialect
+ * came from one of them and the command line would change the result again, say so: CI would.
+ */
+async function readDifferently(context, document, config, input, result) {
+  if (document.uri?.scheme !== "file" || /^\s*dialect\s*=/m.test(input.project)) {
+    return null;
+  }
+  const dialect = isExplicit(config, "dialect")
+    ? readExplicitSettings(config).dialect
+    : DIALECT_BY_LANGUAGE[document.languageId];
+  if (!dialect || dialect === "snowflake") {
+    return null;
+  }
+  if (result.problems.some(({ kind }) => kind === "syntax")) {
+    return null;
+  }
+  const commandLine = await formatText(context, result.text, {
+    base: "",
+    project: input.project,
+    user: input.user.replace(/^dialect = .*$/m, ""),
+  });
+  const changes =
+    commandLine.text !== result.text || commandLine.problems.some(({ kind }) => kind === "syntax");
+  return changes ? dialect : null;
 }
 
 /**
@@ -555,10 +607,15 @@ async function formatWithBundled(context, document, editorOptions, range) {
       );
       return [];
     }
-    const { original, result, input, hint } = run;
-    showProblems(document, result.problems, hint);
+    const { original, result, input, differs, hint } = run;
+    showProblems(document, result.problems, hint, differs);
     const changed = result.text !== original;
-    if (result.problems.length > 0) {
+    if (differs && result.problems.length === 0) {
+      vscode.window.setStatusBarMessage(
+        `sql-dialect-fmt: the command line would read this file as Snowflake, not ${differs} (see Problems)`,
+        8000,
+      );
+    } else if (result.problems.length > 0) {
       // Name the lines of the text the edit leaves: that is what is on screen by then.
       announce(
         result.text,
@@ -586,7 +643,7 @@ async function formatWithBundled(context, document, editorOptions, range) {
 
 /** Bring the notes of an edited document up to date, without formatting it. */
 async function recheck(context, document) {
-  if (lspClient || !problemCollection.has(document.uri)) {
+  if (lspClient || !noted.has(String(document.uri))) {
     return;
   }
   const { version } = document;
@@ -599,7 +656,7 @@ async function recheck(context, document) {
       return; // A newer edit has its own check coming.
     }
     if (run) {
-      showProblems(document, run.result.problems, run.hint);
+      showProblems(document, run.result.problems, run.hint, run.differs);
     } else {
       problemCollection.delete(document.uri);
     }
@@ -624,12 +681,12 @@ function dialectHint(document, config, project) {
   const named = isExplicit(config, "dialect") || /^\s*dialect\s*=/m.test(project?.text ?? "");
   const byDefault = [LANGUAGE_ID, BUILTIN_SQL_ID].includes(document.languageId);
   return byDefault && !named
-    ? ' It was read as Snowflake SQL; for another dialect, set "dialect" in sql-dialect-fmt.toml, which the command line reads too.'
+    ? ' Read as Snowflake; if it is not, set "dialect" in sql-dialect-fmt.toml.'
     : "";
 }
 
 /** Underline what was left as written, so that "nothing happened" has a reason. */
-function showProblems(document, problems, hint) {
+function showProblems(document, problems, hint, differs) {
   const diagnostics = [];
   const lines = new Set();
   let wholeFile = false;
@@ -650,9 +707,18 @@ function showProblems(document, problems, hint) {
       wholeFile = true;
     }
     const diagnostic = new vscode.Diagnostic(
-      underline(document, from.line),
+      underline(document, from),
       text,
       vscode.DiagnosticSeverity.Warning,
+    );
+    diagnostic.source = "sql-dialect-fmt";
+    diagnostics.push(diagnostic);
+  }
+  if (differs) {
+    const diagnostic = new vscode.Diagnostic(
+      underline(document, new vscode.Position(0, 0)),
+      `Formatted as ${differs}, which the command line and CI do not know: they read this file as Snowflake and would change it. Name it with dialect = "${differs}" in the sql-dialect-fmt.toml that covers this file.`,
+      vscode.DiagnosticSeverity.Information,
     );
     diagnostic.source = "sql-dialect-fmt";
     diagnostics.push(diagnostic);
@@ -660,6 +726,7 @@ function showProblems(document, problems, hint) {
   if (diagnostics.length === 0) {
     problemCollection.delete(document.uri);
   } else {
+    noted.add(String(document.uri));
     problemCollection.set(document.uri, diagnostics);
   }
 }
@@ -680,11 +747,16 @@ function announce(text, problems) {
   );
 }
 
-/** The text of the line: one character is easy to miss, a whole statement too loud. */
-function underline(document, number) {
-  const line = document.lineAt(number);
+/**
+ * From the place to the end of its line, so that the line and column shown are the right ones:
+ * one character is easy to miss, a whole statement too loud.
+ */
+function underline(document, from) {
+  const line = document.lineAt(from.line);
+  const indent = line.firstNonWhitespaceCharacterIndex;
+  const inside = from.character > indent && from.character < line.range.end.character;
   return new vscode.Range(
-    new vscode.Position(number, line.firstNonWhitespaceCharacterIndex),
+    new vscode.Position(from.line, inside ? from.character : indent),
     line.range.end,
   );
 }

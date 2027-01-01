@@ -49,7 +49,7 @@ function vscodeMock(settings = {}) {
     api: {
       Diagnostic,
       Position,
-      DiagnosticSeverity: { Warning: 1 },
+      DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
       Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
       Disposable,
       Range,
@@ -300,8 +300,9 @@ test("the project file is followed, mistakes are shown, and selections stay whol
   assert.equal(await format(typo), typo);
   const [notes] = [...mock.problems.values()];
   assert.equal(notes.length, 1);
-  // The whole line is underlined.
-  assert.deepEqual({ ...notes[0].range.start }, { line: 1, character: 0 });
+  // Underlined from where the mistake is to the end of the line.
+  assert.equal(notes[0].range.start.line, 1);
+  assert.equal(notes[0].range.start.character, typo.split("\n")[1].indexOf("wehre"));
   assert.match(notes[0].message, /^Syntax error: .* Nothing in this file was formatted\. Fix it/);
 
   // A routine body with a mistake: the rest is formatted and the place is shown.
@@ -332,6 +333,31 @@ test("the project file is followed, mistakes are shown, and selections stay whol
     }),
     [],
   );
+
+  // The language mode is not known to the command line: say so when CI would then disagree.
+  fs.writeFileSync(config, 'keyword_case = "lower"\n');
+  const mysql = { ...open("SELECT `a` FROM t;\n", "c.sql"), languageId: "sql-mysql" };
+  await mock.documentProviders[0].provideDocumentFormattingEdits(mysql, {
+    insertSpaces: true,
+    tabSize: 4,
+  });
+  const noteAbout = () => mock.problems.get(mysql.uri) ?? [];
+  assert.match(noteAbout()[0]?.message ?? "", /^Formatted as mysql, which the command line and CI/);
+  fs.writeFileSync(config, 'keyword_case = "lower"\ndialect = "mysql"\n');
+  await mock.documentProviders[0].provideDocumentFormattingEdits(mysql, {
+    insertSpaces: true,
+    tabSize: 4,
+  });
+  assert.deepEqual(noteAbout(), []);
+
+  // A mistake in the project file shows when that file is saved.
+  mock.problems.clear();
+  mock.saveListeners[0]({
+    uri: { scheme: "file", fsPath: config },
+    getText: () => "indent_widht = 3\n",
+  });
+  await waitFor(() => mock.problems.size === 1);
+  assert.match([...mock.problems.values()][0][0].message, /unknown key `indent_widht`/);
 
   fs.writeFileSync(config, "indent_widht = 3\n");
   assert.equal(await format("select 1;\n"), "select 1;\n");
@@ -375,7 +401,7 @@ test("notes stay while a document is edited and go once what they are about is f
   };
   await mock.documentProviders[0].provideDocumentFormattingEdits(document, {});
   assert.equal(mock.problems.get(document.uri)[0].range.start.line, 1);
-  assert.match(mock.problems.get(document.uri)[0].message, /read as Snowflake SQL/);
+  assert.match(mock.problems.get(document.uri)[0].message, /Read as Snowflake/);
 
   const edit = (next) => {
     text = next;

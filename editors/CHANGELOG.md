@@ -4,7 +4,8 @@
 
 **Update from 1.29.2 or earlier.** Formatting a statement with a mistyped word, `LIKE ... ESCAPE`,
 or `COLLATE` could insert a `;` in the middle of it, turning an `UPDATE` or `DELETE` into one that
-touches every row.
+touches every row. To find statements already cut, run `sql-dialect-fmt --check` on the folder with
+this version: the leftover half is reported as a syntax error.
 
 - Never cuts a statement in two, and never moves a comment off its line or repeats it. No `;` is
   added between statements, to SQL function bodies, or to dbt/Jinja templates.
@@ -19,11 +20,13 @@ touches every row.
   ignored under it, and
   `sqlDialectFmt.useEditorIndentation` is now off by default.
 - What is left as written is underlined with the reason and listed in **Problems** until it is
-  fixed. A mistake in `sql-dialect-fmt.toml` is marked in that file. **Format Selection**
+  fixed, once for each statement. A mistake in `sql-dialect-fmt.toml` is marked in that file.
+- Says so when a language mode picks a dialect the command line would not know of. **Format Selection**
   reformats whole statements.
 - "Open Formatter Settings" opens the project file when it decides the style. The commands are
   under **Snowflake SQL**, and the built-in `SQL` language mode can be formatted too.
-- Long routine headers and option lists break one per line, and comments stay put around `AND`,
+- Long routine headers and option lists break one per line, clauses written on their own lines stay
+  there, and comments stay put around `AND`,
   blocks, brackets and leading commas.
 - `SELECT ... INTO` in Snowflake Scripting, `!set` and `&variable` in SnowSQL scripts, and
   `JOIN ... USING` edge cases are handled; `RETURN :x` keeps its space; window functions wrap

@@ -4,7 +4,7 @@
 
 # Snowflake SQL
 
-保存するたび、CI の検査と同じ形に SQL を整えます。Snowflake SQL（ほか 20 方言）の整形と構文ハイライトを手元の
+CI の検査と同じ形に SQL を整えます。Snowflake SQL（ほか 20 方言）の整形と構文ハイライトを手元の
 マシンだけで行い、チームの `sql-dialect-fmt.toml` に従います。
 
 ![Snowflake SQL構文ハイライト](https://raw.githubusercontent.com/hjosugi/sql-dialect-fmt/main/editors/images/syntax-highlighting.png)
@@ -85,28 +85,30 @@ SQL は、このファイルに `dialect` を書いてください。
 
 ## 設定
 
+下の名前はどれも `sqlDialectFmt.` で始まります。
+
 | 設定 | `sql-dialect-fmt.toml` のキー | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `sqlDialectFmt.dialect` | `dialect` | 空 | SQL 方言。空ならファイルの言語モードに従う（`.sql` は Snowflake）。 |
-| `sqlDialectFmt.lineWidth` | `line_width` | `80` | 折り返しの目安にする行幅。 |
-| `sqlDialectFmt.indentWidth` | `indent_width` | `2` | 字下げ 1 段の空白の数。 |
-| `sqlDialectFmt.useEditorIndentation` | | `false` | エディタの `tabSize` で字下げする（プロジェクトのファイルより優先）。 |
-| `sqlDialectFmt.keywordCase` | `keyword_case` | `upper` | キーワードを `upper`・`lower`・`preserve` にする。 |
-| `sqlDialectFmt.selectItemLayout` | `select_item_layout` | `vertical` | SELECT の項目を 1 行に 1 つ。`auto` なら行幅で判断。 |
-| `sqlDialectFmt.commaStyle` | `comma_style` | `trailing` | 折り返すときのカンマの位置 `trailing`・`leading`。 |
-| `sqlDialectFmt.linesBetweenQueries` | `lines_between_queries` | 未設定 | 文の間の空行をこの数にそろえる。未設定なら書いたまま（最大 1 行）。 |
-| `sqlDialectFmt.logicalOperatorNewline` | `logical_operator_newline` | `before` | 折り返した行の先頭か末尾に `AND`・`OR` を置く。 |
-| `sqlDialectFmt.functionCase` | `function_case` | `preserve` | 関数名の大文字・小文字。 |
-| `sqlDialectFmt.dataTypeCase` | `data_type_case` | `preserve` | データ型の大文字・小文字。 |
-| `sqlDialectFmt.identifierCase` | `identifier_case` | `preserve` | 引用符のない表名・列名の大文字・小文字。 |
-| `sqlDialectFmt.expressionWidth` | `expression_width` | 未設定 | 括弧内の並びがこの幅を超えたら折り返す。 |
-| `sqlDialectFmt.denseOperators` | `dense_operators` | `false` | 演算子の前後に空白を入れない。 |
-| `sqlDialectFmt.newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` を単独の行に置く。 |
-| `sqlDialectFmt.useTabs` | `use_tabs` | `false` | タブで字下げする。 |
-| `sqlDialectFmt.lineEnding` | `line_ending` | `auto` | ファイルの改行を保つ。または `lf`・`crlf`。 |
-| `sqlDialectFmt.lsp.enabled` | | `false` | 言語サーバー `sql-dialect-fmt-lsp` を使う（下記）。 |
-| `sqlDialectFmt.lsp.path` | | `""` | `sql-dialect-fmt-lsp` の場所。空なら `PATH` から探す。 |
-| `sqlDialectFmt.lint` | | `{}` | 言語サーバーが出す警告: `enabled`、`deleteWithoutWhere`、`updateWithoutWhere`、`commaJoin`、`selectWildcard`、`orderByOrdinal`、`largeInList`、`largeInListThreshold`、`unsupportedEmbeddedLanguage`。 |
+| `dialect` | `dialect` | 空 | SQL 方言。空ならファイルの言語モードに従う（`.sql` は Snowflake）。 |
+| `lineWidth` | `line_width` | `80` | 折り返しの目安にする行幅。 |
+| `indentWidth` | `indent_width` | `2` | 字下げ 1 段の空白の数。 |
+| `useEditorIndentation` | | `false` | エディタの `tabSize` で字下げする（プロジェクトのファイルより優先）。 |
+| `keywordCase` | `keyword_case` | `upper` | キーワードを `upper`・`lower`・`preserve` にする。 |
+| `selectItemLayout` | `select_item_layout` | `vertical` | SELECT の項目を 1 行に 1 つ。`auto` なら行幅で判断。 |
+| `commaStyle` | `comma_style` | `trailing` | 折り返すときのカンマの位置 `trailing`・`leading`。 |
+| `linesBetweenQueries` | `lines_between_queries` | 未設定 | 文の間の空行をこの数にそろえる。未設定なら書いたまま（最大 1 行）。 |
+| `logicalOperatorNewline` | `logical_operator_newline` | `before` | 折り返した行の先頭か末尾に `AND`・`OR` を置く。 |
+| `functionCase` | `function_case` | `preserve` | 関数名の大文字・小文字。 |
+| `dataTypeCase` | `data_type_case` | `preserve` | データ型の大文字・小文字。 |
+| `identifierCase` | `identifier_case` | `preserve` | 引用符のない表名・列名の大文字・小文字。 |
+| `expressionWidth` | `expression_width` | 未設定 | 括弧内の並びがこの幅を超えたら折り返す。 |
+| `denseOperators` | `dense_operators` | `false` | 演算子の前後に空白を入れない。 |
+| `newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` を単独の行に置く。 |
+| `useTabs` | `use_tabs` | `false` | タブで字下げする。 |
+| `lineEnding` | `line_ending` | `auto` | ファイルの改行を保つ。または `lf`・`crlf`。 |
+| `lsp.enabled` | | `false` | 言語サーバー `sql-dialect-fmt-lsp` を使う（下記）。 |
+| `lsp.path` | | `""` | `sql-dialect-fmt-lsp` の場所。空なら `PATH` から探す。 |
+| `lint` | | `{}` | 言語サーバーが出す警告: `enabled`、`deleteWithoutWhere`、`updateWithoutWhere`、`commaJoin`、`selectWildcard`、`orderByOrdinal`、`largeInList`、`largeInListThreshold`、`unsupportedEmbeddedLanguage`。 |
 
 ## 言語サーバー（オプション）
 
@@ -119,7 +121,7 @@ SQL は、このファイルに `dialect` を書いてください。
 
 サーバーの実行中は整形もサーバーが受け持ち、上と同じ決まりに従います。書いたまま残した箇所には
 下線が付き、**問題**パネルに並びます。有効にしても見つからない、または起動できない場合は、理由を警告して内蔵の整形を使います。
-`sqlDialectFmt.lint.*` で警告を個別に切り替えられます。
+`sqlDialectFmt.lint` で警告を個別に切り替えられます。
 
 この拡張機能は SQL を実行せず、アカウントにも接続しません。
 
