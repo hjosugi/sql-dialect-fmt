@@ -124,8 +124,8 @@ semantic highlighting, the outline, folding, and on-type formatting, the extensi
 2. Set `"sqlDialectFmt.lsp.enabled": true`. If the program is not on `PATH`, point
    `sqlDialectFmt.lsp.path` at it.
 
-While it runs it also formats, with the same rules as above; what it leaves as written is listed in
-the **sql-dialect-fmt** output channel. If it is enabled but missing or fails to start, a warning
+While it runs it also formats, with the same rules as above; what it leaves as written is
+underlined and listed in **Problems**. If it is enabled but missing or fails to start, a warning
 says why and the built-in formatter is used. The `sqlDialectFmt.lint.*` settings turn individual
 warnings on or off.
 
