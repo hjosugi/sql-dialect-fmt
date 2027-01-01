@@ -65,7 +65,7 @@ Try the browser playground from the docs site:
 ```sh
 sql-dialect-fmt query.sql                 # format to stdout
 sql-dialect-fmt --write *.sql             # rewrite files in place
-sql-dialect-fmt --check src/**/*.sql      # non-zero when files are not formatted
+sql-dialect-fmt --check src/              # exit 1: not formatted, 2: could not be formatted
 sql-dialect-fmt --check --diff query.sql  # show a unified diff for unformatted input
 sql-dialect-fmt --lint src/               # lint (SDF001-SDF007): path:line:col findings, exit 1 when any
 cat query.sql | sql-dialect-fmt           # stdin to stdout
@@ -77,6 +77,13 @@ cat query.sql | sql-dialect-fmt --range 40:120  # reformat only statements in a 
 #        --comma-style trailing|leading / --line-width N / --indent-width N
 #        --line-ending auto|lf|crlf
 ```
+
+A directory stands for its `*.sql`, `*.snowsql` and `*.sfsql` files. `--check` and `--write` exit
+`2` when a syntax error kept a file from being formatted, so CI and hooks do not pass it silently;
+formatting to stdout passes such input through unchanged and exits `0`.
+
+To keep part of a file as written, put it between `-- fmt: off` and `-- fmt: on` lines. Inside a
+statement that cannot be split there, the whole statement is kept.
 
 The shared defaults are `line_width = 80`, `indent_width = 2`, upper-case keywords, vertical
 top-level `SELECT` items, trailing commas, and automatic preservation of the input line ending.

@@ -1,6 +1,6 @@
 // `sql-dialect-fmt` — the command-line SQL dialect formatter.
 //
-// Reads SQL from files, directories (recursed for `*.sql`), or stdin (no paths or `-`), formats it,
+// Reads SQL from files, directories (recursed for `*.sql`, `*.snowsql` and `*.sfsql`), or stdin (no paths or `-`), formats it,
 // and either prints to stdout, rewrites the files (`--write`), checks formatting (`--check`), or
 // lints it (`--lint`). Formatting is encoding-aware: a UTF-8 BOM and UTF-16 inputs round-trip, and
 // bytes that are not valid text pass through untouched. The formatter never panics and never drops
@@ -16,7 +16,9 @@
 //   * `0` — success (formatted to stdout/written, `--check` found nothing to do, or `--lint`
 //     found no findings),
 //   * `1` — `--check`: at least one input would be reformatted; `--lint`: at least one finding,
-//   * `2` — a parse error, an I/O error, or a usage error.
+//   * `2` — `--check` or `--write`: a syntax error kept at least one file from being formatted
+//     (reported even when others would change); any mode: an I/O error or a usage error.
+//     Formatting to stdout passes such input through and exits `0`, so pipes keep their content.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -409,6 +411,9 @@ fn run_stdin(args: &Args) -> Result<ExitCode, String> {
     }
 
     if args.check {
+        if !formatted.parse_errors.is_empty() {
+            return Ok(ExitCode::from(EXIT_ERROR));
+        }
         if formatted.bytes != source {
             if args.diff {
                 let label = stdin_display_name(args);
@@ -553,6 +558,9 @@ fn run_paths(args: &Args) -> Result<ExitCode, String> {
         }
     }
 
+    if (args.check || args.write) && summary.with_errors > 0 {
+        return Ok(ExitCode::from(EXIT_ERROR));
+    }
     if args.check && summary.would_change > 0 {
         return Ok(ExitCode::from(EXIT_CHECK_FAILED));
     }
@@ -618,7 +626,7 @@ fn errors_suffix(with_errors: usize) -> String {
 
 /// Expand the command-line paths into a flat, de-duplicated list of files to format.
 ///
-/// Directories are recursed for `*.sql` files (case-insensitive extension); explicitly named
+/// Directories are recursed for SQL files (see [`is_sql_file`]); explicitly named
 /// files are taken as-is regardless of extension. Order is deterministic: command-line order is
 /// preserved, and files discovered under a directory are sorted by path.
 fn collect_files(args: &Args) -> Result<Vec<PathBuf>, String> {
@@ -719,10 +727,16 @@ fn push_unique(
     }
 }
 
+/// `.sql`, and Snowflake's `.snowsql` and `.sfsql`, in any case: what the editor extension
+/// formats as Snowflake.
 fn is_sql_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+        .is_some_and(|ext| {
+            ["sql", "snowsql", "sfsql"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
 }
 
 fn is_stdin_path(path: &Path) -> bool {
@@ -1317,7 +1331,7 @@ USAGE:
     sql-dialect-fmt [OPTIONS] [PATHS...]
 
     PATHS may be files or directories. Directories are searched recursively for
-    *.sql files. With no PATHS or with PATHS set to -, reads SQL from stdin and
+    *.sql, *.snowsql and *.sfsql files. With no PATHS or with PATHS set to -, reads SQL from stdin and
     writes the formatted result to stdout.
 
     Configuration is read from the nearest sql-dialect-fmt.toml found by walking up from
@@ -1379,7 +1393,8 @@ OPTIONS:
 EXIT CODES:
     0   success
     1   --check: at least one input would be reformatted; --lint: at least one finding
-    2   parse error, I/O error, or bad usage
+    2   --check or --write: a syntax error kept a file from being formatted;
+        I/O error or bad usage
 "
     .to_string()
 }

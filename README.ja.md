@@ -50,7 +50,7 @@ docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 
 ```sh
 sql-dialect-fmt query.sql                 # 整形して stdout へ
 sql-dialect-fmt --write *.sql             # ファイルをその場で整形
-sql-dialect-fmt --check src/**/*.sql      # 未整形なら非ゼロ終了（CI 向け）
+sql-dialect-fmt --check src/              # 終了コード 1: 未整形、2: 整形できないファイルがある
 sql-dialect-fmt --check --diff query.sql  # 未整形箇所を unified diff で表示
 cat query.sql | sql-dialect-fmt           # stdin → stdout
 cat query.sql | sql-dialect-fmt -         # `-` でも stdin を明示
@@ -60,6 +60,13 @@ sql-dialect-fmt --stdin-filepath src/query.sql < query.sql  # stdin に設定探
 #          --comma-style trailing|leading / --line-width N / --indent-width N
 #          --line-ending auto|lf|crlf
 ```
+
+ディレクトリを渡すと、中の `*.sql`・`*.snowsql`・`*.sfsql` が対象になります。構文エラーで整形できない
+ファイルがあると、`--check` と `--write` は終了コード `2` を返すので、CI や hook が黙って通ることは
+ありません。stdout への整形は、そういう入力をそのまま出力して `0` で終わります。
+
+一部を書いたまま残したいときは、`-- fmt: off` と `-- fmt: on` の行で挟みます。文の途中で分けられない
+場合は、その文全体がそのまま残ります。
 
 共通デフォルトは `line_width = 80`、`indent_width = 2`、キーワード大文字、トップレベルの
 `SELECT` 項目を縦配置、末尾カンマ、入力の改行コードを自動保持です。CLI・設定ファイル・LSP・
