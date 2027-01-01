@@ -1,7 +1,9 @@
 //! Formatting must never change what SQL means: no statement is cut in two, no `;` is invented
 //! where it would matter, and comments stay with the code they were written on.
 
-use sql_dialect_fmt_formatter::{format, format_range, format_with_diagnostics, FormatOptions};
+use sql_dialect_fmt_formatter::{
+    format, format_range, format_reporting, format_with_diagnostics, FormatOptions, KeywordCase,
+};
 use sql_dialect_fmt_syntax::Dialect;
 
 fn fmt(source: &str) -> String {
@@ -278,5 +280,76 @@ fn blank_lines_around_a_protected_block_survive() {
     assert_eq!(
         format(between, &options),
         "-- fmt: off\na;\n-- fmt: on\n\n-- fmt: off\nb;\n-- fmt: on\n"
+    );
+}
+
+#[test]
+fn a_comment_inside_a_statement_does_not_stop_it_being_formatted() {
+    for (source, expected) in [
+        (
+            "select a from t where x = 1\n -- and y = 2\n and z = 3;",
+            "SELECT\n  a\nFROM t\nWHERE x = 1\n  -- and y = 2\n  AND z = 3;\n",
+        ),
+        (
+            "delete from t where a = 1\n-- and b = 2\n;",
+            "DELETE FROM t\nWHERE a = 1\n-- and b = 2\n;\n",
+        ),
+        (
+            "begin\n  return 1; -- done\nend;",
+            "BEGIN\n  RETURN 1; -- done\nEND;\n",
+        ),
+        (
+            "begin\n  select 1;\n\n  -- note\n  select 2;\n\n  -- last\nend;\n\n-- the end\n",
+            "BEGIN\n  SELECT 1;\n\n  -- note\n  SELECT 2;\n\n  -- last\nEND;\n\n-- the end\n",
+        ),
+    ] {
+        let out = fmt(source);
+        assert_eq!(out, expected, "{source:?}");
+        assert_eq!(fmt(&out), out);
+    }
+}
+
+#[test]
+fn preserved_keyword_case_keeps_and_or() {
+    let options = FormatOptions::default().with_keyword_case(KeywordCase::Preserve);
+    assert_eq!(
+        format("select a from t where x = 1 AND y = 2 or z = 3;", &options),
+        "select\n  a\nfrom t\nwhere x = 1 AND y = 2 or z = 3;\n"
+    );
+}
+
+#[test]
+fn what_is_left_as_written_is_reported_at_its_place() {
+    let kept = |source: &str| {
+        format_reporting(source, &FormatOptions::default(), &[])
+            .1
+            .into_iter()
+            .map(|kept| (source[kept.range].to_string(), kept.reason))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kept("select 1; -- fine\n"), []);
+    // A function body that is an expression is not expected to parse as statements.
+    assert_eq!(
+        kept("create function f(a float) returns float as $$ a * 2 $$;"),
+        []
+    );
+    let broken = "select 1;\ncreate procedure p() returns int language sql as $$\nbegin\n  select max(a from t;\nend;\n$$;\n";
+    let reported = kept(broken);
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(
+        reported[0].1.starts_with("routine body left as written: "),
+        "{reported:?}"
+    );
+    let at = format_reporting(broken, &FormatOptions::default(), &[]).1[0]
+        .range
+        .start;
+    assert!(at >= broken.find("select max").unwrap() && at < broken.find("end;").unwrap());
+    // A statement with a comment the layout cannot place, here inside a stage path.
+    assert_eq!(
+        kept("select 1;\ncopy into t from @ -- here\n s/path;\n")
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["copy into t from @ -- here\n s/path"]
     );
 }

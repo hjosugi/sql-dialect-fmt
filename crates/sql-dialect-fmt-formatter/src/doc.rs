@@ -569,6 +569,11 @@ fn fits(mut remaining: isize, rest: &[Cmd], next: Cmd, opts: &PrintOptions) -> b
 /// re-formatting. Other Unicode whitespace and control characters can be meaningful inside an
 /// opaque source token and are therefore preserved.
 pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
+    finalize(print_untrimmed(doc, opts), &[])
+}
+
+/// [`print`] before the line ends are trimmed: see [`finalize`].
+pub(crate) fn print_untrimmed(doc: &Doc, opts: &PrintOptions) -> String {
     let mut out = String::new();
     let mut col = 0usize;
     let mut cmds: Vec<Cmd> = vec![Cmd {
@@ -753,7 +758,7 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
         }
     }
 
-    finalize(out)
+    out
 }
 
 /// Trim trailing spaces and tabs from each line, drop leading/trailing blank lines, and ensure a
@@ -765,14 +770,24 @@ pub fn print(doc: &Doc, opts: &PrintOptions) -> String {
 /// interior blank lines are buffered as `pending_blanks` so any run of them that turns out to be
 /// trailing is dropped rather than emitted. Equivalent to the former collect-join-trim, without
 /// the temporary `Vec<&str>` or the intermediate joined `String`.
-fn finalize(raw: String) -> String {
+///
+/// `keep` lists, in order, the offsets of the `\n`s that are inside a quoted value: the spaces before
+/// those are part of the value.
+pub(crate) fn finalize(raw: String, keep: &[usize]) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut started = false;
     let mut pending_blanks = 0usize;
-    for line in raw.lines() {
-        // `\r` too: `lines` takes only one, and a doubled one would then shrink on every run. Inside
-        // a quoted token the output check sees the change and keeps the source.
-        let line = line.trim_end_matches([' ', '\t', '\r']);
+    let mut offset = 0;
+    for segment in raw.split_inclusive('\n') {
+        let line = segment.strip_suffix('\n').unwrap_or(segment);
+        let newline = offset + line.len();
+        offset += segment.len();
+        // `\r` too: a doubled one would otherwise shrink on every run.
+        let line = if keep.binary_search(&newline).is_ok() {
+            line.strip_suffix('\r').unwrap_or(line)
+        } else {
+            line.trim_end_matches([' ', '\t', '\r'])
+        };
         if line.is_empty() {
             if started {
                 pending_blanks += 1;
@@ -799,6 +814,10 @@ fn finalize(raw: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn finalize_all(raw: String) -> String {
+        super::finalize(raw, &[])
+    }
+
     use super::*;
 
     fn p(doc: &Doc, width: usize) -> String {
@@ -1014,16 +1033,16 @@ mod tests {
         // Leading and trailing blank lines vanish; an interior blank-line run is preserved; every
         // line has generated spaces and tabs right-trimmed.
         let raw = String::from("\n  \na  \n\n\nb \n\n  \n");
-        assert_eq!(finalize(raw), "a\n\n\nb\n");
-        assert_eq!(finalize(String::new()), "");
-        assert_eq!(finalize(String::from("   \n  ")), "");
-        assert_eq!(finalize(String::from("only")), "only\n");
+        assert_eq!(finalize(raw, &[]), "a\n\n\nb\n");
+        assert_eq!(finalize_all(String::new()), "");
+        assert_eq!(finalize_all(String::from("   \n  ")), "");
+        assert_eq!(finalize_all(String::from("only")), "only\n");
     }
 
     #[test]
     fn finalize_preserves_non_space_control_characters_in_source_slices() {
         assert_eq!(
-            finalize(String::from("quoted\u{b}\nform-feed\u{c}\n")),
+            finalize_all(String::from("quoted\u{b}\nform-feed\u{c}\n")),
             "quoted\u{b}\nform-feed\u{c}\n"
         );
     }

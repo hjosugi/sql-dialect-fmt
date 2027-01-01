@@ -888,13 +888,11 @@ fn invalid_javascript_routine_body_stays_verbatim() {
 
 #[test]
 #[cfg(feature = "embedded-javascript")]
-fn invalid_javascript_routine_with_trailing_whitespace_preserves_the_entire_input() {
+fn invalid_javascript_routine_keeps_the_trailing_whitespace_of_its_body() {
     let src = "create function f() returns string language javascript as $$\nif ( \n   \n$$";
-    let out = fmt(src);
-
     assert_eq!(
-        out, src,
-        "an unparseable embedded body must not bypass the trailing-whitespace safety fallback"
+        fmt(src),
+        "CREATE FUNCTION f () RETURNS string LANGUAGE JAVASCRIPT AS $$\nif ( \n   \n$$;\n"
     );
 }
 
@@ -1405,9 +1403,13 @@ fn lexically_invalid_input_is_verbatim() {
 }
 
 #[test]
-fn multiline_tokens_with_line_trailing_space_are_verbatim() {
-    let sql = "$$ \n$$ ";
-    assert_eq!(fmt(sql), sql);
+fn spaces_at_line_ends_inside_a_value_are_part_of_it() {
+    assert_eq!(fmt("$$ \n$$ "), "$$ \n$$;\n");
+    // One such value does not leave the rest of the file unformatted.
+    let sql = "select   'a   \nb\t\n' as s from t;   \nselect 2";
+    let out = fmt(sql);
+    assert_eq!(out, "SELECT 'a   \nb\t\n' AS s\nFROM t;\nSELECT 2;\n");
+    assert_eq!(fmt(&out), out);
 }
 
 #[test]

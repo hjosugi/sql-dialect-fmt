@@ -20,7 +20,7 @@ use crate::doc::{
     break_parent, comment_suffix, concat, empty, fresh_line, hard_line, indent, soft_space,
     source_code_slice, space, text, Doc,
 };
-use crate::{CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout};
+use crate::{kept, CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout};
 
 mod comments;
 mod ddl;
@@ -34,10 +34,7 @@ mod scripting;
 mod spacing;
 
 use comments::{follows_code_on_line, Anchors, CommentInfo, Comments};
-pub(crate) use routine_body::{
-    prepare_routine_bodies_with_trailing_space, token_text_may_be_reformatted,
-    PreparedRoutineBodies,
-};
+pub(crate) use routine_body::token_text_may_be_reformatted;
 use spacing::{is_value_end, must_separate_to_preserve_tokens, needs_space};
 
 fn rendered_source(text_value: String) -> Doc {
@@ -96,24 +93,6 @@ pub(crate) struct Ctx {
 /// a selection): its last statement then gets no `;` it did not have, unless it is a `BEGIN … END`
 /// block.
 pub(crate) fn lower_source(root: &SyntaxNode, ctx: Ctx, terminate_last: bool) -> Doc {
-    lower_source_impl(root, ctx, None, terminate_last)
-}
-
-pub(crate) fn lower_source_with_prepared(
-    root: &SyntaxNode,
-    ctx: Ctx,
-    prepared_routine_bodies: PreparedRoutineBodies,
-    terminate_last: bool,
-) -> Doc {
-    lower_source_impl(root, ctx, Some(prepared_routine_bodies), terminate_last)
-}
-
-fn lower_source_impl(
-    root: &SyntaxNode,
-    ctx: Ctx,
-    mut prepared_routine_bodies: Option<PreparedRoutineBodies>,
-    terminate_last: bool,
-) -> Doc {
     let mut parts = Vec::new();
     let mut emitted = false;
     let mut comments = Trailing::default();
@@ -155,10 +134,7 @@ fn lower_source_impl(
                 parts.push(hard_line());
             }
         }
-        let statement_bodies = prepared_routine_bodies
-            .as_mut()
-            .map(|prepared| prepared.take_for_node(&stmt));
-        let lowered = lower_stmt(&stmt, ctx, statement_bodies);
+        let lowered = lower_stmt(&stmt, ctx);
         parts.push(lowered.body);
         // Comments on lines of their own before the source's `;` (a condition commented out at the
         // end of a statement) stay above it, not after it.
@@ -401,11 +377,7 @@ fn statement_has_leading_blank_line(stmt: &SyntaxNode) -> bool {
 /// Lower one statement. Builds its comment attachment, lowers structurally, and — if any comment
 /// could not be placed onto an emitted token — falls back to the statement text with surrounding
 /// whitespace trimmed so statement separators remain idempotent.
-fn lower_stmt(
-    stmt: &SyntaxNode,
-    ctx: Ctx,
-    prepared_routine_bodies: Option<PreparedRoutineBodies>,
-) -> LoweredStmt {
+fn lower_stmt(stmt: &SyntaxNode, ctx: Ctx) -> LoweredStmt {
     // Comments stay with the token they were written beside. The layout writes some brackets
     // itself, so a comment beside one of those has no place that way: then anchor comments to
     // words and values only, and lay the statement out again.
@@ -416,11 +388,9 @@ fn lower_stmt(
         // Hoist the statement's own leading comments above its first group, so a banner comment
         // does not force the first construct (e.g. the SELECT list) to explode.
         let prefix = low.statement_leading(stmt);
-        let body = match (stmt.kind(), prepared_routine_bodies.clone()) {
-            (CREATE_STMT, Some(mut prepared)) if routine_body::is_create_routine(stmt) => {
-                low.lower_create_routine_prepared(stmt, &mut prepared)
-            }
-            (SELECT_STMT, _) => low.lower_select(stmt),
+        let mark = kept::mark();
+        let body = match stmt.kind() {
+            SELECT_STMT => low.lower_select(stmt),
             _ => low.lower_node(stmt),
         };
         if low.comments.all_placed() {
@@ -429,6 +399,18 @@ fn lower_stmt(
                 end_comments,
             };
         }
+        kept::forget_since(mark);
+    }
+    let code = stmt
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| token.text_range());
+    if let Some(range) = code.reduce(|all, next| all.cover(next)) {
+        kept::report(
+            usize::from(range.start())..usize::from(range.end()),
+            kept::COMMENT_HAS_NO_PLACE,
+        );
     }
     // Verbatim up to the last code token: the comments inside that slice must not be emitted a
     // second time.

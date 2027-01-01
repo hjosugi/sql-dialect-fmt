@@ -21,6 +21,7 @@
 //! backwards compatible.
 
 pub mod doc;
+mod kept;
 mod output;
 mod params;
 pub mod range;
@@ -28,6 +29,7 @@ mod sql;
 
 #[doc(inline)]
 pub use doc::{print, Doc, PrintOptions};
+pub use kept::Kept;
 pub use params::{substitute_params, substitute_params_with};
 pub use range::{format_range, RangeEdit};
 pub use sql_dialect_fmt_lexer::{ParamTypes, PlaceholderMatcher};
@@ -443,6 +445,16 @@ pub fn format_with_diagnostics_and_placeholders(
     format_plain_with_diagnostics(source, options, 0, placeholders, true)
 }
 
+/// Like [`format_with_diagnostics_and_placeholders()`], also listing the statements and routine
+/// bodies that were left as written although they parse.
+pub fn format_reporting(
+    source: &str,
+    options: &FormatOptions,
+    placeholders: Placeholders<'_>,
+) -> (FormatResult, Vec<Kept>) {
+    kept::collect(|| format_with_diagnostics_and_placeholders(source, options, placeholders))
+}
+
 /// Format `source[range]` on its own, as part of `source`: nothing is terminated that the whole
 /// document would leave open.
 fn format_fragment(source: &str, range: Range<usize>, options: &FormatOptions) -> Option<String> {
@@ -520,18 +532,19 @@ fn format_plain_with_diagnostics(
     }
     let root = parse.syntax();
     output_guard.record_text_rewrite_permissions(&root, sql::token_text_may_be_reformatted);
-    let doc = if has_multiline_trailing_space {
-        let Some(prepared) = sql::prepare_routine_bodies_with_trailing_space(&root, ctx) else {
-            return FormatResult {
-                formatted: source.to_string(),
-                parse_errors,
-            };
-        };
-        sql::lower_source_with_prepared(&root, ctx, prepared, terminate_last)
+    let mark = kept::mark();
+    let doc = sql::lower_source(&root, ctx, terminate_last);
+    let printed = if has_multiline_trailing_space {
+        print_keeping_values(
+            &doc,
+            &options.print_options(),
+            ctx.dialect,
+            ctx.param_types,
+            placeholders,
+        )
     } else {
-        sql::lower_source(&root, ctx, terminate_last)
+        print(&doc, &options.print_options())
     };
-    let printed = print(&doc, &options.print_options());
     let formatted = output::finalize_candidate(
         &printed,
         source,
@@ -541,15 +554,51 @@ fn format_plain_with_diagnostics(
         placeholders,
     );
     if !output_guard.accepts(&formatted, ctx.dialect, ctx.param_types, placeholders) {
+        kept::forget_since(mark);
+        kept::report(0..source.len(), kept::REJECTED);
+        kept::shift_since(mark, base_offset);
         return FormatResult {
             formatted: source.to_string(),
             parse_errors,
         };
     }
+    kept::shift_since(mark, base_offset);
     FormatResult {
         formatted,
         parse_errors,
     }
+}
+
+/// [`print`], leaving the spaces at line ends inside quoted values: they are part of the value.
+pub(crate) fn print_keeping_values(
+    doc: &Doc,
+    print_options: &PrintOptions,
+    dialect: Dialect,
+    param_types: Option<ParamTypes>,
+    placeholders: Placeholders<'_>,
+) -> String {
+    let raw = doc::print_untrimmed(doc, print_options);
+    let lexed = sql_dialect_fmt_lexer::tokenize_with_options(
+        &raw,
+        sql_dialect_fmt_lexer::LexOptions::default()
+            .with_dialect(dialect)
+            .with_param_types(param_types)
+            .with_custom_placeholders(placeholders),
+    );
+    let mut keep = Vec::new();
+    let mut offset = 0;
+    for token in &lexed.tokens {
+        if !token.kind.is_trivia() {
+            keep.extend(
+                token
+                    .text
+                    .match_indices('\n')
+                    .map(|(index, _)| offset + index),
+            );
+        }
+        offset += token.text.len();
+    }
+    doc::finalize(raw, &keep)
 }
 
 fn format_directive_regions(
