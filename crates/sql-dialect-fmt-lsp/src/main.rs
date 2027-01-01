@@ -47,7 +47,7 @@ use sql_dialect_fmt_formatter::{
     CommaStyle, FormatOptions, KeywordCase, LineEnding, LogicalOperatorNewline, SelectItemLayout,
 };
 use sql_dialect_fmt_lsp::{
-    apply_change_with_encoding, completion_items, diagnostic_lint_code,
+    apply_change_with_encoding, completion_items, completion_items_at, diagnostic_lint_code,
     diagnostics_with_lint_options, document_symbols_with_encoding, folding_ranges,
     format_edits_with_encoding, format_range_edits_with_encoding, hover_with_encoding,
     on_type_formatting_edits_with_encoding, semantic_tokens_range_with_dialect,
@@ -765,7 +765,7 @@ fn handle_request(request: Request, docs: &Docs, state: &mut ServerState) -> Res
             Err(response) => *response,
         },
         Completion::METHOD => match cast::<Completion>(request) {
-            Ok((id, params)) => ok(id, completion_request(params)),
+            Ok((id, params)) => ok(id, completion_request(params, docs, state)),
             Err(response) => *response,
         },
         CodeActionRequest::METHOD => match cast::<CodeActionRequest>(request) {
@@ -949,8 +949,22 @@ fn document_symbol_request(
     Some(document_symbols_with_encoding(text, &options, state.position_encoding).into())
 }
 
-fn completion_request(_params: CompletionParams) -> Option<CompletionResponse> {
-    Some(completion_items().into())
+fn completion_request(
+    params: CompletionParams,
+    docs: &Docs,
+    state: &ServerState,
+) -> Option<CompletionResponse> {
+    let at = params.text_document_position;
+    let items = match docs.get(&at.text_document.uri) {
+        Some(document) => completion_items_at(
+            &document.text,
+            at.position,
+            state.position_encoding,
+            state.effective_options(&at.text_document.uri, docs).dialect,
+        ),
+        None => completion_items(),
+    };
+    Some(items.into())
 }
 
 fn code_action_request(params: CodeActionParams, docs: &Docs) -> Option<CodeActionResponse> {

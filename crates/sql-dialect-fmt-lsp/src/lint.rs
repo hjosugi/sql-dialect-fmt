@@ -36,6 +36,14 @@ pub(crate) fn diagnostics_with_encoding(
                 lsp_position(index, finding.range.end, encoding),
             ),
             severity: Some(match finding.severity {
+                // Habits rather than hazards: worth mentioning, not worth a warning.
+                _ if matches!(
+                    finding.code,
+                    LintCode::SelectWildcard | LintCode::OrderByOrdinal
+                ) =>
+                {
+                    DiagnosticSeverity::INFORMATION
+                }
                 LintSeverity::Warning => DiagnosticSeverity::WARNING,
                 LintSeverity::Error => DiagnosticSeverity::ERROR,
             }),
@@ -66,7 +74,7 @@ mod tests {
             .iter()
             .find(|diagnostic| diagnostic_lint_code(diagnostic) == Some(LintCode::SelectWildcard))
             .expect("SDF001 diagnostic");
-        assert_eq!(wildcard.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(wildcard.severity, Some(DiagnosticSeverity::INFORMATION));
         assert_eq!(wildcard.source.as_deref(), Some("sql-dialect-fmt"));
         let col = text.find('*').unwrap() as u32;
         assert_eq!(wildcard.range.start, lsp_types::Position::new(0, col));

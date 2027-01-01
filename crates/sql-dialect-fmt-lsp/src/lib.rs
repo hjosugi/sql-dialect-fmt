@@ -7,6 +7,8 @@
 //!
 //! Positions follow the LSP convention: zero-based lines and **UTF-16** column offsets.
 
+use std::collections::BTreeSet;
+
 use lsp_types::{
     CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, DocumentSymbol,
     FoldingRange, FoldingRangeKind, Hover, HoverContents, InsertTextFormat, MarkupContent,
@@ -333,9 +335,37 @@ fn document_symbol_for_statement(
         deprecated: None,
         range,
         selection_range,
-        children: None,
+        children: cte_symbols(stmt, index, encoding),
     };
     Some(symbol)
+}
+
+/// The names a `WITH` clause defines, as children of the statement's outline entry.
+fn cte_symbols(
+    stmt: &SyntaxNode,
+    index: &LineIndex<'_>,
+    encoding: PositionEncoding,
+) -> Option<Vec<DocumentSymbol>> {
+    let symbols: Vec<_> = stmt
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::CTE)
+        .filter_map(|cte| {
+            let tokens = significant_symbol_tokens(&cte);
+            let (name, last) = (tokens.first()?, tokens.last()?);
+            #[allow(deprecated)]
+            Some(DocumentSymbol {
+                name: name.text.clone(),
+                detail: None,
+                kind: SymbolKind::VARIABLE,
+                tags: None,
+                deprecated: None,
+                range: byte_range_to_lsp(index, name.range.start..last.range.end, encoding),
+                selection_range: byte_range_to_lsp(index, name.range.clone(), encoding),
+                children: None,
+            })
+        })
+        .collect();
+    (!symbols.is_empty()).then_some(symbols)
 }
 
 fn significant_symbol_tokens(node: &SyntaxNode) -> Vec<SymbolToken> {
@@ -601,6 +631,62 @@ pub fn completion_items() -> Vec<CompletionItem> {
             Some(snippet.insert_text),
             "3",
         )
+    }));
+    items
+}
+
+/// [`completion_items`] as they fit the cursor: the document's own names come first (the editor
+/// drops its word suggestions once a server answers), keywords follow the case being typed, and
+/// after a `.` only names are offered.
+pub fn completion_items_at(
+    text: &str,
+    position: Position,
+    encoding: PositionEncoding,
+    dialect: Dialect,
+) -> Vec<CompletionItem> {
+    let offset = lsp_offset(&LineIndex::new(text), position, encoding).min(text.len());
+    let before = &text[..offset];
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let typed = &before[before.trim_end_matches(is_word).len()..];
+    let after_dot = before[..before.len() - typed.len()].ends_with('.');
+
+    let mut names = BTreeSet::new();
+    let mut start = 0;
+    for token in sql_dialect_fmt_lexer::tokenize_for_dialect(text, dialect).tokens {
+        let end = start + token.text.len();
+        // Not the word under the cursor: it is what is being typed.
+        if token.kind == SyntaxKind::IDENT && !(start..=end).contains(&offset) {
+            names.insert(token.text);
+        }
+        start = end;
+    }
+    let mut items: Vec<_> = names
+        .into_iter()
+        .map(|name| {
+            completion_item(
+                name,
+                CompletionItemKind::TEXT,
+                "In this file",
+                "",
+                None,
+                "0",
+            )
+        })
+        .collect();
+    if after_dot {
+        return items;
+    }
+    let lower = typed.chars().any(char::is_alphabetic) && !typed.chars().any(char::is_uppercase);
+    items.extend(completion_items().into_iter().map(|mut item| {
+        if lower {
+            item.insert_text = Some(
+                item.insert_text
+                    .unwrap_or_else(|| item.label.clone())
+                    .to_ascii_lowercase(),
+            );
+            item.label = item.label.to_ascii_lowercase();
+        }
+        item
     }));
     items
 }
@@ -1074,14 +1160,14 @@ mod tests {
     }
 
     #[test]
-    fn select_wildcard_lint_is_a_warning() {
+    fn select_wildcard_lint_is_information() {
         let text = "SELECT * FROM t;";
         let diags = diagnostics(text);
         let wildcard = diags
             .iter()
             .find(|d| d.message.contains("avoid SELECT *"))
             .expect("SELECT * warning");
-        assert_eq!(wildcard.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(wildcard.severity, Some(DiagnosticSeverity::INFORMATION));
         let col = text.find('*').unwrap() as u32;
         assert_eq!(wildcard.range.start, Position::new(0, col));
         assert_eq!(wildcard.range.end, Position::new(0, col + 1));

@@ -280,7 +280,7 @@ fn did_open_publishes_lint_diagnostics_and_formatting_edits_the_document() {
         .find(|diagnostic| diagnostic["code"] == "SDF001")
         .expect("SELECT * lint diagnostic with code");
     assert_eq!(wildcard["source"], "sql-dialect-fmt");
-    assert_eq!(wildcard["severity"], 2); // warning
+    assert_eq!(wildcard["severity"], 3); // information
     assert!(wildcard["message"]
         .as_str()
         .expect("message")
@@ -724,4 +724,39 @@ fn messages_between_shutdown_and_exit_do_not_fail_the_server() {
     server.notify("exit", json!(null));
     let status = server.child.wait().expect("server exit");
     assert!(status.success(), "server exited with {status}");
+}
+
+#[test]
+fn completion_offers_the_files_names_in_the_typed_case_and_the_outline_lists_ctes() {
+    let (mut server, _) = Server::start(json!({}), json!({}));
+    did_open(
+        &mut server,
+        TEST_URI,
+        1,
+        "with recent as (select amount from orders)\nsel",
+    );
+    server.notification("textDocument/publishDiagnostics");
+    let items = server.request(
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": TEST_URI }, "position": { "line": 1, "character": 3 } }),
+    );
+    let labels: Vec<&str> = items
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"amount") && labels.contains(&"orders"),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"select") && !labels.contains(&"SELECT"));
+    assert!(!labels.contains(&"sel"), "the word being typed");
+
+    let symbols = server.request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": TEST_URI } }),
+    );
+    assert_eq!(symbols[0]["children"][0]["name"], "recent");
+    server.shutdown();
 }
