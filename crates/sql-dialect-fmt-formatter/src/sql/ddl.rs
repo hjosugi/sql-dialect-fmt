@@ -4,7 +4,9 @@
 use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
-use crate::doc::{concat, empty, group, hard_line, indent, line, space, text, Doc};
+use crate::doc::{
+    concat, empty, group, hard_line, indent, join, line, soft_line, space, text, Doc,
+};
 
 use super::expr::{bracketed, hard_item_sep, item_sep, join_items, paren_list_has_trailing_comma};
 use super::options::{is_option_flag, is_option_key};
@@ -385,6 +387,10 @@ impl Lowerer {
 
         let mut parts = Vec::new();
         let mut sig_idx: usize = 0;
+        // Where the entries of a `KEY = ( K = v K = v )` value start and its `)` is, in `parts`.
+        let mut entries = Vec::new();
+        let mut end = None;
+        let mut depth = 0usize;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
                 if token.kind().is_trivia() {
@@ -392,6 +398,21 @@ impl Lowerer {
                 }
                 let prev = sig_idx.checked_sub(1).map(|i| sig[i]);
                 let next = sig.get(sig_idx + 1).copied();
+                if token.kind() == R_PAREN {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end.get_or_insert(parts.len());
+                    }
+                } else if depth == 1
+                    && end.is_none()
+                    && (prev == Some(L_PAREN) || prev == Some(COMMA) || next == Some(EQ))
+                {
+                    entries.push(parts.len());
+                    self.reset();
+                }
+                if token.kind() == L_PAREN {
+                    depth += 1;
+                }
                 let force = self.is_option_key_position(token, prev, next);
                 parts.push(self.token_cased(token, force));
                 sig_idx += 1;
@@ -399,7 +420,23 @@ impl Lowerer {
                 parts.push(self.lower_node(node));
             }
         }
-        concat(parts)
+        // One entry per line, once they do not fit on one.
+        match end {
+            Some(end) if entries.len() > 1 => {
+                let tail = parts.split_off(end);
+                let mut body = Vec::new();
+                for start in entries.into_iter().rev() {
+                    let entry = parts.split_off(start);
+                    body.push(concat(entry));
+                }
+                body.reverse();
+                parts.push(indent(concat(vec![soft_line(), join(line(), body)])));
+                parts.push(soft_line());
+                parts.extend(tail);
+                group(concat(parts))
+            }
+            _ => concat(parts),
+        }
     }
 
     /// Whether `token` is a recognized option key sitting in key position (see the policy on
