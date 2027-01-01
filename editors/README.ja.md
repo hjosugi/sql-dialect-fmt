@@ -9,6 +9,21 @@
 
 ![Snowflake SQL構文ハイライト](https://raw.githubusercontent.com/hjosugi/sql-dialect-fmt/main/editors/images/syntax-highlighting.png)
 
+```sql
+-- 整形前
+select o.id, c.name, sum(o.total) as total from orders o join customers c on c.id = o.customer_id where o.created_at >= current_date - 7 group by 1, 2;
+
+-- 整形後
+SELECT
+  o.id,
+  c.name,
+  sum(o.total) AS total
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at >= current_date - 7
+GROUP BY 1, 2;
+```
+
 ## はじめる
 
 1. 拡張機能を入れて、`.sql`・`.snowsql`・`.sfsql` のファイルを開きます。
@@ -40,9 +55,12 @@ exclude = ["vendor/**"]
 拡張機能の書式設定は使いません（ファイルに `dialect` がないときの `dialect` と、`useEditorIndentation` は除きます）。
 `exclude` に一致するファイルは整形しません。
 
+CI が読むのはプロジェクトのファイルだけで、エディタの言語モードや設定は読みません。Snowflake 以外の
+SQL は、このファイルに `dialect` を書いてください。
+
 ## 整形されないとき
 
-意味を変えないと確かめられない箇所は書き換えません。その場所に下線を引き、**問題**にも出します。
+意味を変えないと確かめられない箇所は書き換えません。その場所に下線を引き、直るまで**問題**にも出します。
 
 - **構文エラー**があると、ファイル全体をそのまま残します。直すか、その文を書いたまま残します。
 
@@ -51,6 +69,8 @@ exclude = ["vendor/**"]
   select   hand_aligned   from t;
   -- fmt: on
   ```
+
+  この 2 行は文の途中にも置けます。そこで文を分けられないときは、文全体を書いたまま残します。
 
 - **整形できないルーチン本体や文**はそこだけを残し、ほかは整形します。
 - **Snowflake ではない場合**は、右下の言語モードをその方言にするか、プロジェクトのファイルか設定で `dialect` を指定します。
@@ -74,9 +94,19 @@ exclude = ["vendor/**"]
 | `sqlDialectFmt.keywordCase` | `keyword_case` | `upper` | キーワードを `upper`・`lower`・`preserve` にする。 |
 | `sqlDialectFmt.selectItemLayout` | `select_item_layout` | `vertical` | SELECT の項目を 1 行に 1 つ。`auto` なら行幅で判断。 |
 | `sqlDialectFmt.commaStyle` | `comma_style` | `trailing` | 折り返すときのカンマの位置 `trailing`・`leading`。 |
+| `sqlDialectFmt.linesBetweenQueries` | `lines_between_queries` | 未設定 | 文の間の空行をこの数にそろえる。未設定なら書いたまま（最大 1 行）。 |
+| `sqlDialectFmt.logicalOperatorNewline` | `logical_operator_newline` | `before` | 折り返した行の先頭か末尾に `AND`・`OR` を置く。 |
+| `sqlDialectFmt.functionCase` | `function_case` | `preserve` | 関数名の大文字・小文字。 |
+| `sqlDialectFmt.dataTypeCase` | `data_type_case` | `preserve` | データ型の大文字・小文字。 |
+| `sqlDialectFmt.identifierCase` | `identifier_case` | `preserve` | 引用符のない表名・列名の大文字・小文字。 |
+| `sqlDialectFmt.expressionWidth` | `expression_width` | 未設定 | 括弧内の並びがこの幅を超えたら折り返す。 |
+| `sqlDialectFmt.denseOperators` | `dense_operators` | `false` | 演算子の前後に空白を入れない。 |
+| `sqlDialectFmt.newlineBeforeSemicolon` | `newline_before_semicolon` | `false` | `;` を単独の行に置く。 |
+| `sqlDialectFmt.useTabs` | `use_tabs` | `false` | タブで字下げする。 |
 | `sqlDialectFmt.lineEnding` | `line_ending` | `auto` | ファイルの改行を保つ。または `lf`・`crlf`。 |
 | `sqlDialectFmt.lsp.enabled` | | `false` | 言語サーバー `sql-dialect-fmt-lsp` を使う（下記）。 |
 | `sqlDialectFmt.lsp.path` | | `""` | `sql-dialect-fmt-lsp` の場所。空なら `PATH` から探す。 |
+| `sqlDialectFmt.lint` | | `{}` | 言語サーバーが出す警告: `enabled`、`deleteWithoutWhere`、`updateWithoutWhere`、`commaJoin`、`selectWildcard`、`orderByOrdinal`、`largeInList`、`largeInListThreshold`、`unsupportedEmbeddedLanguage`。 |
 
 ## 言語サーバー（オプション）
 
@@ -97,19 +127,8 @@ exclude = ["vendor/**"]
 
 この拡張機能は、テレメトリーや分析を実行せず、ネットワークリクエストを行わず、リモートフォーマッティングも行いません。フォーマットはバンドルされた WebAssembly モジュールによってローカルで実行され、SQL がマシンの外に出ることはありません。この拡張機能が提供するのは、静的な言語設定、TextMate文法、ローカルフォーマッタ、そして — オプトインした場合のみ — 同じくマシン上で完結するローカル `sql-dialect-fmt-lsp` プロセスのクライアントです。[プライバシーポリシー](https://github.com/hjosugi/sql-dialect-fmt/blob/main/docs/PRIVACY.md)を参照してください。
 
-## その他のエディタ
-
-このディレクトリには他のエディタ向けの統合もあります。いずれも同じ `sql-dialect-fmt-lsp`
-言語サーバー（`cargo install sql-dialect-fmt-lsp`）で動作します：
-
-- [`nvim/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/nvim) — 小さな Neovim プラグイン：`snowflake-sql` ファイルタイプ、LSP セットアップ、
-  および CLI ベースのフォーマット用 conform.nvim / null-ls レシピ。
-- [`zed/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/zed) — 保留中の Tree-sitter source に依存する Zed integration。
-- [`helix/`](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors/helix) — Helix 用のドキュメント化された `languages.toml` スニペット
-  （プラグインシステムなし）。
-
 ## サポートとソース
 
 - [問題を報告する](https://github.com/hjosugi/sql-dialect-fmt/issues)
-- [ソースコード](https://github.com/hjosugi/sql-dialect-fmt)
+- [ソースコード](https://github.com/hjosugi/sql-dialect-fmt)（[Neovim・Helix・Zed 向けの設定](https://github.com/hjosugi/sql-dialect-fmt/tree/main/editors)もここにあります）
 - ライセンス: [0BSD](LICENSE.md)
