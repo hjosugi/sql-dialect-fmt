@@ -48,9 +48,9 @@ brew install sql-dialect-fmt
 CI can use the bundled composite action or the GHCR image.
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1
+- uses: hjosugi/sql-dialect-fmt@v1.29.2
   with:
-    args: "sql/**/*.sql"
+    args: "sql/"
 ```
 
 ```sh
@@ -94,7 +94,7 @@ pre-commit users can enable the official hooks:
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.0
+    rev: v1.29.2
     hooks:
       - id: sql-dialect-fmt
 ```

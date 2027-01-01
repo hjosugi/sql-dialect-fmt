@@ -36,9 +36,9 @@ brew install sql-dialect-fmt
 CI では同梱の composite action またはコンテナを使えます。
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1
+- uses: hjosugi/sql-dialect-fmt@v1.29.2
   with:
-    args: "sql/**/*.sql"
+    args: "sql/"
 ```
 
 ```sh
@@ -77,7 +77,7 @@ pre-commit 利用者は次の設定で `--write` または `--check` を使え�
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.0
+    rev: v1.29.2
     hooks:
       - id: sql-dialect-fmt
 ```

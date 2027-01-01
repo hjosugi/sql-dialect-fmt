@@ -60,6 +60,12 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1]:
         versions["release version"] = normalize_expected(sys.argv[1])
 
+    # Examples that pin a release: an old one would install an old formatter.
+    for name in ("README.md", "README.ja.md", "docs-site/src/cli.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for pin in re.findall(r"(?:rev: |sql-dialect-fmt@)v([0-9A-Za-z.+-]+)", text):
+            versions[f"{name} pin v{pin}"] = normalize_expected(pin)
+
     expected = next(iter(versions.values()))
     mismatches = {name: version for name, version in versions.items() if version != expected}
     if mismatches:
