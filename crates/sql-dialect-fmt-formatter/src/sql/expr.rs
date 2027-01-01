@@ -39,6 +39,8 @@ impl Lowerer {
         if !is_logical_chain(node, op) {
             return self.lower_children(node);
         }
+        // The outermost chain of an indented condition needs no second indent.
+        let indented = std::mem::take(&mut self.condition_indented);
         let mut operands = Vec::new();
         self.collect_logical_operands(node, op, &mut operands, &mut None);
 
@@ -57,7 +59,11 @@ impl Lowerer {
                 }
             }
         }
-        parts.push(indent(concat(tail)));
+        parts.push(if indented {
+            concat(tail)
+        } else {
+            indent(concat(tail))
+        });
         group(concat(parts))
     }
 
@@ -372,13 +378,42 @@ impl Lowerer {
 
     /// Lower each child node as a list item from a fresh spacing state (the surrounding brackets and
     /// the join own all inter-item spacing).
-    pub(super) fn lower_items(&mut self, nodes: impl Iterator<Item = SyntaxNode>) -> Vec<Doc> {
-        nodes
-            .map(|item| {
-                self.reset();
-                self.lower_node(&item)
-            })
-            .collect()
+    pub(super) fn lower_items(&mut self, nodes: impl Iterator<Item = SyntaxNode>) -> Vec<ListItem> {
+        nodes.map(|node| self.lower_item(&node)).collect()
+    }
+
+    pub(super) fn lower_item(&mut self, node: &SyntaxNode) -> ListItem {
+        self.reset();
+        let above = self.take_comments_above(node);
+        ListItem {
+            above,
+            doc: self.lower_node(node),
+        }
+    }
+
+    /// In leading-comma style, the comments on their own lines above an item go above its comma
+    /// too, not between the two.
+    fn take_comments_above(&mut self, node: &SyntaxNode) -> Option<Doc> {
+        if self.ctx.comma_style != CommaStyle::Leading {
+            return None;
+        }
+        let first = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())?;
+        let comments = self.comments.take_leading(&first);
+        if comments
+            .iter()
+            .any(|comment| comment.same_line || !comment.ends_line)
+        {
+            self.comments.put_leading(&first, comments);
+            return None;
+        }
+        let lines = comments
+            .into_iter()
+            .map(|comment| text(comment.text))
+            .collect::<Vec<_>>();
+        (!lines.is_empty()).then(|| join(hard_line(), lines))
     }
 }
 
@@ -414,7 +449,7 @@ fn logical_chain_operator(node: &SyntaxNode) -> Option<SyntaxKind> {
 /// flat iff its own width is at most `width` (`expression_width`).
 pub(super) fn bracketed(
     prefix: Doc,
-    items: Vec<Doc>,
+    items: Vec<ListItem>,
     trailing: bool,
     width: Option<usize>,
     comma_style: CommaStyle,
@@ -426,7 +461,7 @@ fn delimited(
     open: &'static str,
     close: &'static str,
     prefix: Doc,
-    items: Vec<Doc>,
+    items: Vec<ListItem>,
     trailing: bool,
     width: Option<usize>,
     comma_style: CommaStyle,
@@ -434,17 +469,12 @@ fn delimited(
     if items.is_empty() {
         return concat(vec![text(open), prefix, text(close)]);
     }
-    let align_leading_items = comma_style == CommaStyle::Leading && items.len() > 1;
-    let joined = join(item_sep(comma_style), items);
-    let leading_alignment = if align_leading_items {
-        if_group_breaks(text("  "), empty())
-    } else {
-        empty()
-    };
+    let align = comma_style == CommaStyle::Leading;
+    let joined = join_items(items, align, item_sep(comma_style));
     let body = if trailing {
-        concat(vec![soft_line(), leading_alignment, joined, text(",")])
+        concat(vec![soft_line(), joined, text(",")])
     } else {
-        concat(vec![soft_line(), leading_alignment, joined])
+        concat(vec![soft_line(), joined])
     };
 
     // `prefix` (e.g. an aggregate `DISTINCT`) hugs the open paren, before the (soft) first break.
@@ -481,6 +511,47 @@ pub(super) fn item_sep(comma_style: CommaStyle) -> Doc {
             concat(vec![text(","), space()]),
         ),
     }
+}
+
+/// A list item, with the comments to write above it and its comma.
+pub(super) struct ListItem {
+    above: Option<Doc>,
+    doc: Doc,
+}
+
+impl ListItem {
+    /// The item behind `separator`, its comments above both.
+    pub(super) fn after(self, separator: Option<Doc>) -> Vec<Doc> {
+        match (self.above, separator) {
+            (Some(above), Some(_)) => {
+                vec![hard_line(), above, hard_line(), text(", "), self.doc]
+            }
+            (Some(above), None) => vec![above, hard_line(), self.doc],
+            (None, separator) => separator.into_iter().chain([self.doc]).collect(),
+        }
+    }
+}
+
+/// The items with `separator` between them. With `align`, for leading commas, the first item is
+/// indented by the width of `, ` once the list breaks, so that the items line up.
+pub(super) fn join_items(items: Vec<ListItem>, align: bool, separator: Doc) -> Doc {
+    let align = align && items.len() > 1;
+    let mut parts = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        match item.above {
+            Some(above) if index > 0 => {
+                parts.extend([hard_line(), above, hard_line(), text(", ")]);
+            }
+            Some(above) => parts.extend([above, hard_line()]),
+            None if index > 0 => parts.push(separator.clone()),
+            None => {}
+        }
+        if index == 0 && align {
+            parts.push(if_group_breaks(text("  "), empty()));
+        }
+        parts.push(item.doc);
+    }
+    concat(parts)
 }
 
 /// Separator for lists that are always one-item-per-line.

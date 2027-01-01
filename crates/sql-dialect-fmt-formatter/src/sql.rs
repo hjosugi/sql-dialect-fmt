@@ -218,7 +218,19 @@ impl Trailing {
         }
     }
 
+    /// Keep the empty line between two comments that each stand on a line of their own.
+    fn keep_gap(&mut self, token: &SyntaxToken) {
+        let newlines = std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+            .take_while(|previous| matches!(previous.kind(), WHITESPACE | NEWLINE))
+            .filter(|previous| previous.kind() == NEWLINE)
+            .count();
+        if newlines > 1 && !self.carried.is_empty() {
+            self.carried.push(empty());
+        }
+    }
+
     fn token(&mut self, parts: &mut Vec<Doc>, token: &SyntaxToken) {
+        self.keep_gap(token);
         self.push(
             parts,
             token.text().trim_end().to_string(),
@@ -436,6 +448,8 @@ struct Lowerer {
     prev_unary: bool,
     line_comment_pending: bool,
     after_block_comment: bool,
+    /// The condition being lowered already starts on its own indented line.
+    condition_indented: bool,
 }
 
 impl Lowerer {
@@ -447,6 +461,7 @@ impl Lowerer {
             prev_unary: false,
             line_comment_pending: false,
             after_block_comment: false,
+            condition_indented: false,
         }
     }
 
@@ -780,15 +795,41 @@ impl Lowerer {
     /// nodes. Used for any construct without a more specific rule.
     fn lower_children(&mut self, node: &SyntaxNode) -> Doc {
         let mut parts = Vec::new();
+        // Where a condition starts whose keyword had a `--` comment: it goes under the keyword.
+        let mut condition = None;
+        let mut keyword = None; // This node's own token written last.
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
                 if token.kind().is_trivia() {
                     continue;
                 }
+                keyword = Some(token.kind());
                 parts.push(self.token(token));
             } else if let Some(node) = child.as_node() {
+                let commented = self.line_comment_pending
+                    || node
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .find(|token| !token.kind().is_trivia())
+                        .is_some_and(|token| self.comments.leads_own_line(&token));
+                if condition.is_none()
+                    && commented
+                    && matches!(
+                        keyword,
+                        Some(WHERE_KW | HAVING_KW | QUALIFY_KW | PREWHERE_KW | ON_KW)
+                    )
+                {
+                    condition = Some(parts.len());
+                    self.condition_indented = true;
+                }
+                keyword = None;
                 parts.push(self.lower_node(node));
+                self.condition_indented = false;
             }
+        }
+        if let Some(start) = condition {
+            let rest = parts.split_off(start);
+            parts.push(indent(concat(rest)));
         }
         concat(parts)
     }

@@ -4,9 +4,9 @@
 use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
-use crate::doc::{concat, empty, group, hard_line, indent, join, line, space, text, Doc};
+use crate::doc::{concat, empty, group, hard_line, indent, line, space, text, Doc};
 
-use super::expr::{bracketed, hard_item_sep, item_sep, paren_list_has_trailing_comma};
+use super::expr::{bracketed, hard_item_sep, item_sep, join_items, paren_list_has_trailing_comma};
 use super::options::{is_option_flag, is_option_key};
 use super::routine_body::{
     format_embedded_body_token, is_create_routine, is_routine_header_word, routine_body_language,
@@ -227,14 +227,17 @@ impl Lowerer {
                 if child.kind() == ALTER_ACTION {
                     actions_seen += 1;
                     if multi {
-                        clauses.push(if actions_seen > 1 {
-                            hard_item_sep(self.ctx.comma_style)
+                        let action = self.lower_item(&child);
+                        if actions_seen > 1 {
+                            let separator = hard_item_sep(self.ctx.comma_style);
+                            clauses.extend(action.after(Some(separator)));
                         } else {
-                            hard_line()
-                        });
-                        self.reset();
+                            clauses.push(hard_line());
+                            clauses.extend(action.after(None));
+                        }
+                    } else {
+                        clauses.push(self.lower_node(&child));
                     }
-                    clauses.push(self.lower_node(&child));
                 } else if actions_seen == 0 {
                     head.push(self.lower_node(&child)); // the object name
                 } else {
@@ -278,20 +281,20 @@ impl Lowerer {
                 }
             } else if let Some(child) = child.into_node() {
                 if child.kind() == OBJECT_PROPERTY {
-                    if seen_prop {
-                        // Preserve the author's separator: Snowflake allows both the
-                        // comma-separated (`ALTER SESSION SET a = 1, b = 2`) and the
-                        // space-separated (`ALTER TASK t SET a = 1 b = 2`) property lists.
-                        items.push(if pending_comma {
-                            item_sep(self.ctx.comma_style)
-                        } else {
-                            line()
-                        });
-                    }
+                    let property = self.lower_item(&child);
+                    // Preserve the author's separator: Snowflake allows both the
+                    // comma-separated (`ALTER SESSION SET a = 1, b = 2`) and the
+                    // space-separated (`ALTER TASK t SET a = 1 b = 2`) property lists.
+                    let separator = if !seen_prop {
+                        None
+                    } else if pending_comma {
+                        Some(item_sep(self.ctx.comma_style))
+                    } else {
+                        Some(line())
+                    };
+                    items.extend(property.after(separator));
                     seen_prop = true;
                     pending_comma = false;
-                    self.reset();
-                    items.push(self.lower_node(&child));
                 } else if seen_prop {
                     tail.push(self.lower_node(&child));
                 } else {
@@ -344,14 +347,7 @@ impl Lowerer {
     /// `( col type ..., col type ... )` — one column definition per line when it does not fit.
     pub(super) fn lower_column_def_list(&mut self, node: &SyntaxNode) -> Doc {
         let trailing = paren_list_has_trailing_comma(node);
-        let defs: Vec<Doc> = node
-            .children()
-            .filter(|n| n.kind() == COLUMN_DEF)
-            .map(|def| {
-                self.reset();
-                self.lower_node(&def)
-            })
-            .collect();
+        let defs = self.lower_items(node.children().filter(|n| n.kind() == COLUMN_DEF));
         self.resume_after(R_PAREN);
         bracketed(empty(), defs, trailing, None, self.ctx.comma_style)
     }
@@ -454,7 +450,7 @@ impl Lowerer {
             } else if let Some(node) = child.as_node() {
                 if node.kind() == SEMANTIC_VIEW_ITEM {
                     self.reset();
-                    items.push(self.lower_node(node));
+                    items.push(self.lower_item(node));
                 } else {
                     head.push(self.lower_node(node));
                 }
@@ -473,7 +469,7 @@ impl Lowerer {
                 text("("),
                 indent(concat(vec![
                     hard_line(),
-                    join(hard_item_sep(self.ctx.comma_style), items),
+                    join_items(items, false, hard_item_sep(self.ctx.comma_style)),
                 ])),
                 hard_line(),
                 text(")"),

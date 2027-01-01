@@ -5,12 +5,11 @@ use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode};
 use SyntaxKind::*;
 
 use crate::doc::{
-    concat, empty, group, group_expanded, hard_line, if_group_breaks, indent, join, line,
-    soft_line, space, text, Doc,
+    concat, empty, group, group_expanded, hard_line, indent, line, soft_line, space, text, Doc,
 };
 use crate::{CommaStyle, SelectItemLayout};
 
-use super::expr::{hard_item_sep, has_trailing_comma, item_sep};
+use super::expr::{hard_item_sep, has_trailing_comma, item_sep, join_items};
 use super::Lowerer;
 
 impl Lowerer {
@@ -67,12 +66,8 @@ impl Lowerer {
 
     fn lower_select_list(&mut self, list: &SyntaxNode, trailing_comma: bool) -> Doc {
         let items = self.lower_items(list.children().filter(|n| n.kind() == SELECT_ITEM));
-        let alignment = if self.ctx.comma_style == CommaStyle::Leading && items.len() > 1 {
-            if_group_breaks(text("  "), empty())
-        } else {
-            empty()
-        };
-        let mut doc = concat(vec![alignment, join(item_sep(self.ctx.comma_style), items)]);
+        let style = self.ctx.comma_style;
+        let mut doc = join_items(items, style == CommaStyle::Leading, item_sep(style));
         if trailing_comma {
             // Re-emit the author's trailing comma (a token of the list, not of any item).
             doc = concat(vec![doc, text(",")]);
@@ -129,8 +124,7 @@ impl Lowerer {
                 // Commas between items are dropped here; the join re-synthesizes them.
             } else if let Some(node) = child.as_node() {
                 seen_item = true;
-                self.reset();
-                items.push(self.lower_node(node));
+                items.push(self.lower_item(node));
             }
         }
         if items.is_empty() {
@@ -138,7 +132,7 @@ impl Lowerer {
         }
         let body = indent(concat(vec![
             line(),
-            join(item_sep(self.ctx.comma_style), items),
+            join_items(items, false, item_sep(self.ctx.comma_style)),
         ]));
         group(concat(vec![concat(head), body]))
     }
@@ -397,15 +391,14 @@ impl Lowerer {
                     head_commented |= self.line_comment_pending;
                 }
             } else if let Some(node) = child.as_node() {
-                self.reset();
-                ctes.push(self.lower_node(node));
+                ctes.push(self.lower_item(node));
             }
         }
         concat(vec![
             concat(head),
             // A `--` comment after `WITH` ends its line.
             if head_commented { hard_line() } else { space() },
-            join(hard_item_sep(self.ctx.comma_style), ctes),
+            join_items(ctes, false, hard_item_sep(self.ctx.comma_style)),
         ])
     }
 }

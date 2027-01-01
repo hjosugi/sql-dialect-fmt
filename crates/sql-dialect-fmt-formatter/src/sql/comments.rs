@@ -209,6 +209,15 @@ impl Comments {
             .unwrap_or_default()
     }
 
+    /// Whether a comment waits to be written on its own line above `token`.
+    pub(super) fn leads_own_line(&self, token: &SyntaxToken) -> bool {
+        self.leading.get(&offset(token)).is_some_and(|comments| {
+            comments
+                .first()
+                .is_some_and(|comment| !comment.same_line && comment.ends_line)
+        })
+    }
+
     pub(super) fn put_leading(&mut self, token: &SyntaxToken, comments: Vec<CommentInfo>) {
         if !comments.is_empty() {
             self.leading.insert(offset(token), comments);
