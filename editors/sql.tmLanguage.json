@@ -358,6 +358,10 @@
     "comments": {
       "patterns": [
         {
+          "name": "string.unquoted.uri.sql",
+          "match": "(?i)\\bfile://[^\\s;']*"
+        },
+        {
           "name": "comment.line.double-dash.sql",
           "match": "(--|//).*$"
         },

@@ -370,3 +370,12 @@ test("a SnowSQL command line is not read as SQL", async () => {
   const scopes = tokens.map((token) => token.scopes.at(-1));
   assert.deepEqual(scopes, ["keyword.control.snowsql", "string.unquoted.argument.snowsql"]);
 });
+
+test("an unquoted file:// path is not a comment", async () => {
+  const grammar = await loadSnowflakeGrammar();
+  const tokens = tokenize(grammar, "put file:///data/*.csv @~/staged overwrite = true; // note");
+  const scopesOf = (text) => tokens.find((token) => token.text.includes(text))?.scopes ?? [];
+  assert.ok(!scopesOf("data").some((scope) => scope.startsWith("comment")), scopesOf("data"));
+  assert.ok(!scopesOf("overwrite").some((scope) => scope.startsWith("comment")));
+  assert.ok(scopesOf("note").some((scope) => scope.startsWith("comment.line")));
+});
