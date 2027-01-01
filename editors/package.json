@@ -2,7 +2,7 @@
   "name": "snowflake-sql-sql-dialect-fmt",
   "displayName": "Snowflake SQL (sql-dialect-fmt)",
   "description": "Format Snowflake SQL the way your CI checks it. Local formatter and syntax highlighting that follow your sql-dialect-fmt.toml.",
-  "version": "1.29.2",
+  "version": "1.30.0",
   "publisher": "sql-dialect-fmt",
   "license": "0BSD",
   "repository": {

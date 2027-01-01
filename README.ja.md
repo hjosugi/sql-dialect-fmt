@@ -16,7 +16,7 @@ Snowflake SQL と Databricks SQL を中核とする、Rust 製のフォーマッ
 
 ```sh
 # crates.io から
-cargo install sql-dialect-fmt --version 1.29.2 --locked
+cargo install sql-dialect-fmt --version 1.30.0 --locked
 
 # このリポジトリから直接（`sql-dialect-fmt` バイナリが入る）
 cargo install --git https://github.com/hjosugi/sql-dialect-fmt sql-dialect-fmt
@@ -36,13 +36,13 @@ brew install sql-dialect-fmt
 CI では同梱の composite action またはコンテナを使えます。
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1.29.2
+- uses: hjosugi/sql-dialect-fmt@v1.30.0
   with:
     args: "sql/"
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.30.0 --check .
 ```
 
 ## 使い方
@@ -77,7 +77,7 @@ pre-commit 利用者は次の設定で `--write` または `--check` を使え�
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.2
+    rev: v1.30.0
     hooks:
       - id: sql-dialect-fmt
 ```

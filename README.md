@@ -29,7 +29,7 @@ when part of it was skipped.
 
 ```sh
 # From crates.io
-cargo install sql-dialect-fmt --version 1.29.2 --locked
+cargo install sql-dialect-fmt --version 1.30.0 --locked
 
 # Directly from this repository
 cargo install --git https://github.com/hjosugi/sql-dialect-fmt sql-dialect-fmt
@@ -48,13 +48,13 @@ brew install sql-dialect-fmt
 CI can use the bundled composite action or the GHCR image.
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1.29.2
+- uses: hjosugi/sql-dialect-fmt@v1.30.0
   with:
     args: "sql/"
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.30.0 --check .
 ```
 
 Try the browser playground from the docs site:
@@ -94,7 +94,7 @@ pre-commit users can enable the official hooks:
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.2
+    rev: v1.30.0
     hooks:
       - id: sql-dialect-fmt
 ```

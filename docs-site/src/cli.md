@@ -49,13 +49,13 @@ brew install sql-dialect-fmt
 ## CI
 
 ```yaml
-- uses: hjosugi/sql-dialect-fmt@v1.29.2
+- uses: hjosugi/sql-dialect-fmt@v1.30.0
   with:
     args: "sql/"
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.30.0 --check .
 ```
 
 ## pre-commit
@@ -63,7 +63,7 @@ docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 
 ```yaml
 repos:
   - repo: https://github.com/hjosugi/sql-dialect-fmt
-    rev: v1.29.2
+    rev: v1.30.0
     hooks:
       - id: sql-dialect-fmt
 ```
