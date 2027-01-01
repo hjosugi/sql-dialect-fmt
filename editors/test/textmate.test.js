@@ -363,3 +363,10 @@ test("MySQL-family files colour # comments and backtick names", async () => {
   assert.match(scopesAt("note"), /comment\.line\.number-sign/);
   assert.match(scopesAt("select"), /keyword/);
 });
+
+test("a SnowSQL command line is not read as SQL", async () => {
+  const grammar = await loadSnowflakeGrammar();
+  const { tokens } = grammar.tokenizeLine("!source other.sql", textmate.INITIAL);
+  const scopes = tokens.map((token) => token.scopes.at(-1));
+  assert.deepEqual(scopes, ["keyword.control.snowsql", "string.unquoted.argument.snowsql"]);
+});
