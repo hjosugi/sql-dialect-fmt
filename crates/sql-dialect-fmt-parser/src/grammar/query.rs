@@ -106,17 +106,28 @@ fn select_core(p: &mut Parser) -> CompletedMarker {
         top_clause(p);
     }
     select_list(p);
-    // Transact-SQL `SELECT ... INTO <target> FROM ...`.
+    // `SELECT ... INTO <target>, ... FROM ...`.
     if p.dialect().supports_select_into() && p.at(INTO_KW) {
         let into = p.start();
         p.bump(INTO_KW);
-        if p.at(VARIABLE) {
-            // Oracle `SELECT ... INTO :bind ...` — the target may be a bind variable.
-            let target = p.start();
-            p.bump(VARIABLE);
-            target.complete(p, NAME_REF);
-        } else {
-            name_ref(p);
+        loop {
+            if p.at(VARIABLE) {
+                // Oracle `SELECT ... INTO :bind ...` — the target may be a bind variable.
+                let target = p.start();
+                p.bump(VARIABLE);
+                target.complete(p, NAME_REF);
+            } else if p.at(COLON) {
+                // Snowflake Scripting `INTO :name`.
+                let target = p.start();
+                p.bump(COLON);
+                name_ref(p);
+                target.complete(p, BIND_MARKER);
+            } else {
+                name_ref(p);
+            }
+            if !p.eat(COMMA) {
+                break;
+            }
         }
         into.complete(p, INTO_CLAUSE);
     }

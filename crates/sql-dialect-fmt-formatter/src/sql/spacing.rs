@@ -13,10 +13,42 @@ pub(super) fn needs_space(prev: SyntaxKind, cur: SyntaxKind) -> bool {
     if prev == DOT && matches!(cur, INT_NUMBER | FLOAT_NUMBER) {
         return true;
     }
+    // `:` hugs the value it reaches into (`v:key`, `{'a': 1}`), but after an operator or a word
+    // that introduces a value it opens a bind variable: `RETURN :x`, `y := :z`.
+    if cur == COLON {
+        return matches!(
+            prev,
+            EQ | NEQ
+                | LT
+                | LTE
+                | GT
+                | GTE
+                | ASSIGN
+                | FAT_ARROW
+                | COMMA
+                | PLUS
+                | MINUS
+                | STAR
+                | SLASH
+                | CONCAT
+                | SELECT_KW
+                | INTO_KW
+                | RETURN_KW
+                | WHERE_KW
+                | AND_KW
+                | OR_KW
+                | NOT_KW
+                | WHEN_KW
+                | THEN_KW
+                | ELSE_KW
+                | LIKE_KW
+                | BETWEEN_KW
+        );
+    }
     // Tokens that hug what precedes them.
     if matches!(
         cur,
-        COMMA | SEMICOLON | R_PAREN | R_BRACKET | R_BRACE | DOT | COLON | COLON2
+        COMMA | SEMICOLON | R_PAREN | R_BRACKET | R_BRACE | DOT | COLON2
     ) {
         return false;
     }

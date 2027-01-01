@@ -162,3 +162,15 @@ fn formatting_a_selection_keeps_what_follows_it() {
     let off = "-- fmt: off\nselect    a from t;\n-- fmt: on\n";
     assert_eq!(apply_range(off, "select", &options), off);
 }
+
+#[test]
+fn snowflake_scripting_into_and_bind_variables_are_formatted() {
+    let source = "begin select a, count(*) into :x, y from t where id = :id; total := :x; \
+                  fetch c into :a, :b; return :total; end;";
+    let out = fmt(source);
+    assert_eq!(
+        out,
+        "BEGIN\n  SELECT a, count(*) INTO :x, y FROM t WHERE id = :id;\n  total := :x;\n  \
+         FETCH c INTO :a, :b;\n  RETURN :total;\nEND;\n"
+    );
+}

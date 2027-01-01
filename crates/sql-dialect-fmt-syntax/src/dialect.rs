@@ -533,10 +533,13 @@ impl Dialect {
         )
     }
 
-    /// Transact-SQL `SELECT ... INTO <target> FROM ...`.
+    /// `SELECT ... INTO <target>, ... FROM ...`: Transact-SQL, PL/SQL and Snowflake Scripting.
     #[must_use]
     pub fn supports_select_into(self) -> bool {
-        matches!(self, Dialect::TransactSql | Dialect::PlSql)
+        matches!(
+            self,
+            Dialect::TransactSql | Dialect::PlSql | Dialect::Snowflake
+        )
     }
 
     /// `<table> WITH (NOLOCK, ...)` Transact-SQL table hints.

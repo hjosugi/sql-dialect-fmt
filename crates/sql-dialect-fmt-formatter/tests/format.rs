@@ -439,9 +439,7 @@ fn long_window_specs_wrap_inside_over() {
     );
     insta::assert_snapshot!(out, @"
     SELECT
-        sum(
-            amount
-        ) OVER (
+        sum(amount) OVER (
             PARTITION BY customer_id, account_id
             ORDER BY created_at DESC, event_id
         ) AS running_total

@@ -1,9 +1,7 @@
 -- Set operations and window frames.
 SELECT
     id,
-    sum(
-        amount
-    ) OVER (
+    sum(amount) OVER (
         PARTITION BY region
         ORDER BY ts
         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW

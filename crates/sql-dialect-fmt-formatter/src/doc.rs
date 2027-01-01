@@ -528,7 +528,9 @@ fn fits(mut remaining: isize, rest: &[Cmd], next: Cmd, opts: &PrintOptions) -> b
                 must_break,
                 ..
             } => {
-                let mode = if *must_break { Mode::Break } else { Mode::Flat };
+                // A later group may still break on its own, so what follows is measured only up
+                // to its first line break.
+                let mode = if *must_break { Mode::Break } else { cmd.mode };
                 stack.push(Cmd {
                     indent: cmd.indent,
                     mode,
