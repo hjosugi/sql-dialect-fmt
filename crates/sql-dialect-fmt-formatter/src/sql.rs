@@ -493,8 +493,6 @@ impl Lowerer {
             return text(";");
         };
         let mut parts = Vec::new();
-        // A `--` comment still waiting for this line's end gets the line to itself.
-        let mut line_taken = self.line_comment_pending;
         let mut own_line = false;
         for comment in self.comments.take_before_semicolon(&semicolon) {
             if comment.same_line && !comment.is_line {
@@ -502,7 +500,6 @@ impl Lowerer {
             } else {
                 parts.push(hard_line());
                 own_line = true;
-                line_taken = false;
             }
             parts.push(text(comment.text));
         }
@@ -511,18 +508,38 @@ impl Lowerer {
         }
         parts.push(text(";"));
 
-        let after = self.comments.take_trailing(&semicolon);
+        let mut after = self.comments.take_trailing(&semicolon);
         if after.is_empty() {
             return concat(parts);
         }
-        let ends_line = after.iter().any(|comment| comment.is_line);
+        // One `--` comment can end the line. What does not fit leads whatever comes next, which
+        // places it as it places any comment on a line of its own.
+        let fits = after
+            .iter()
+            .position(|comment| comment.is_line)
+            .map_or(after.len(), |index| index + 1);
+        let mut rest = after.split_off(fits);
+        let next = std::iter::successors(semicolon.next_token(), SyntaxToken::next_token)
+            .find(|token| !token.kind().is_trivia());
+        if let Some(next) = next.filter(|_| !rest.is_empty()) {
+            for comment in &mut rest {
+                comment.same_line = false;
+                comment.ends_line = true;
+            }
+            rest.extend(self.comments.take_leading(&next));
+            self.comments.put_leading(&next, rest);
+        } else {
+            after.append(&mut rest);
+        }
+        let Some(ends_line) = after.last().map(|comment| comment.is_line) else {
+            return concat(parts);
+        };
         let mut comments = Vec::new();
         for comment in after {
-            comments.push(if line_taken { hard_line() } else { space() });
-            line_taken = comment.is_line;
+            comments.push(space());
             comments.push(text(comment.text));
         }
-        if ends_line || self.line_comment_pending {
+        if ends_line {
             parts.push(comment_suffix(concat(comments)));
             parts.push(break_parent());
         } else {
