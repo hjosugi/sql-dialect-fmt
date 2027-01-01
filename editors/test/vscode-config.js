@@ -7,7 +7,9 @@ const { contributes } = require("../package.json");
 const TYPE_DEFAULTS = { boolean: false, integer: 0, number: 0, string: "", array: [], object: {} };
 
 function defaultOf(key) {
-  const property = contributes.configuration.properties[`sqlDialectFmt.${key}`];
+  const property = contributes.configuration
+    .map((section) => section.properties[`sqlDialectFmt.${key}`])
+    .find(Boolean);
   if (!property) {
     return undefined;
   }
