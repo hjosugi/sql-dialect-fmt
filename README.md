@@ -7,6 +7,10 @@
 
 English | [日本語](README.ja.md)
 
+Hand-formatted SQL is slow to write and review, and a formatter that can change what a statement
+does is worse than none. With this, saving a file or running CI lays SQL out the same way
+everywhere; what it cannot parse stays as written and is pointed out.
+
 `sql-dialect-fmt` is an opinionated Rust formatter and editor toolchain centered on Snowflake SQL
 and Databricks SQL. It follows the `gofmt` / Prettier / Biome style: stable output, and
 formatting that is safe to run in CI. Lexing and syntax highlighting follow the
@@ -23,7 +27,7 @@ unchanged, significant tokens and comments are preserved, and `format(format(x))
 
 ```sh
 # From crates.io
-cargo install sql-dialect-fmt --version 1.29.0 --locked
+cargo install sql-dialect-fmt --version 1.29.2 --locked
 
 # Directly from this repository
 cargo install --git https://github.com/hjosugi/sql-dialect-fmt sql-dialect-fmt
@@ -48,7 +52,7 @@ CI can use the bundled composite action or the GHCR image.
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.0 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
 ```
 
 Try the browser playground from the docs site:
@@ -101,7 +105,7 @@ WebAssembly and formats entirely on your machine.
 
 Then press <kbd>F5</kbd> in `editors/` (or install the packaged VSIX) and run **Format Document** on
 a `.sql` file. Formatting honors keyword case, vertical/automatic SELECT layout, leading/trailing
-commas, line width, line endings, and the active editor indentation.
+commas, line width, and line endings, and follows the nearest `sql-dialect-fmt.toml`.
 
 ## Development
 

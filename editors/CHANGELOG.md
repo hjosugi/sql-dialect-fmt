@@ -1,15 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.30.0
 
-- Formatting no longer removes the blank lines between statements.
-- A document's language mode (PostgreSQL, MySQL, …) picks the dialect again when
-  `sqlDialectFmt.dialect` is unset.
-- With the language server, `sql-dialect-fmt.toml` is applied again; only the settings you set
-  yourself override it.
-- A language server that never answers is stopped after 10 seconds and the bundled formatter takes
-  over.
-- Turning the language server off or changing its path no longer logs an error.
+**Update from 1.29.2 or earlier.** Formatting a statement with a mistyped word, `LIKE ... ESCAPE`,
+or `COLLATE` could insert a `;` in the middle of it, turning an `UPDATE` or `DELETE` into one that
+touches every row.
+
+- Never cuts a statement in two, and never moves a comment off its line or repeats it. No `;` is
+  added between statements, to SQL function bodies, or to dbt/Jinja templates.
+- Follows the nearest `sql-dialect-fmt.toml`. `sqlDialectFmt.useEditorIndentation` is now off by
+  default, so the editor indents like the command line.
+- What is left as written is underlined with the reason. **Format Selection** reformats whole
+  statements.
+- `SELECT ... INTO` in Snowflake Scripting, `!set` and `&variable` in SnowSQL scripts, and
+  `JOIN ... USING` edge cases are handled; `RETURN :x` keeps its space; window functions wrap
+  inside `OVER (...)`.
+- Formatting no longer removes blank lines between statements or after a header comment.
+- A document's language mode picks the dialect again when `sqlDialectFmt.dialect` is unset.
+- `#` comments in MySQL-family files and backtick names are highlighted.
+- Language server: completion keeps the names in the file and the case you type, the outline lists
+  `WITH` names, and it starts without popups; a server that cannot start is reported once.
 
 Releases 1.23.0 to 1.29.2 are listed in the
 [project changelog](https://github.com/hjosugi/sql-dialect-fmt/blob/main/CHANGELOG.md).

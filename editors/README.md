@@ -4,8 +4,9 @@
 
 # Snowflake SQL
 
-Focused Snowflake SQL syntax highlighting **and formatting** for Visual Studio Code, backed by the
-same engine used by [sql-dialect-fmt](https://github.com/hjosugi/sql-dialect-fmt).
+Format SQL on save the same way your CI checks it. Focused Snowflake SQL syntax highlighting **and
+formatting** for Visual Studio Code, backed by the same engine used by
+[sql-dialect-fmt](https://github.com/hjosugi/sql-dialect-fmt).
 
 ![Snowflake SQL syntax highlighting](https://raw.githubusercontent.com/hjosugi/sql-dialect-fmt/main/editors/images/syntax-highlighting.png)
 
@@ -41,7 +42,27 @@ on your machine through a bundled WebAssembly build of the same formatter used b
 Nothing is sent over the network.
 
 Formatting is mechanically **lossless and idempotent** — input that cannot be parsed is passed
-through unchanged, and `format(format(x)) == format(x)`.
+through unchanged, and `format(format(x)) == format(x)`. When something is left as written, it is
+underlined with the reason (and listed in **Problems**). **Format Selection** reformats the whole
+statements the selection touches.
+
+### Project settings: `sql-dialect-fmt.toml`
+
+The formatter follows the nearest `sql-dialect-fmt.toml` above the file, as the CLI does, so the
+editor and CI agree. Settings you set yourself win over it.
+
+```toml
+indent_width = 4
+keyword_case = "lower"
+```
+
+### Keeping a block as written
+
+```sql
+-- fmt: off
+select   hand_aligned   from t;
+-- fmt: on
+```
 
 To make it the default formatter for these files, add to your settings:
 
@@ -58,8 +79,8 @@ To make it the default formatter for these files, add to your settings:
 | --- | --- | --- |
 | `sqlDialectFmt.dialect` | unset | SQL dialect. Unset follows each document's language mode (`.sql` files are Snowflake). |
 | `sqlDialectFmt.lineWidth` | `80` | Target line width before wrapping. |
-| `sqlDialectFmt.useEditorIndentation` | `true` | Use the active editor's `tabSize`. |
-| `sqlDialectFmt.indentWidth` | `2` | Spaces per indent level when editor indentation is disabled. |
+| `sqlDialectFmt.indentWidth` | `2` | Spaces per indent level. |
+| `sqlDialectFmt.useEditorIndentation` | `false` | Indent with the editor's `tabSize` instead, overriding the project file. |
 | `sqlDialectFmt.keywordCase` | `upper` | `upper`, `lower`, or `preserve` recognized SQL keywords. |
 | `sqlDialectFmt.selectItemLayout` | `vertical` | One SELECT item per line, or `auto` for width-aware layout. |
 | `sqlDialectFmt.commaStyle` | `trailing` | Use `trailing` or `leading` commas when lists wrap. |
@@ -87,9 +108,8 @@ opt-in and off by default:
 While the server is running it also serves **Format Document** / **Format Selection** / format on
 save (layering the nearest `sql-dialect-fmt.toml` under the settings you have set), and the built-in
 WebAssembly formatter is unregistered so the two never compete. If the server is enabled but the
-binary is missing or fails to start, the extension logs the reason to the **sql-dialect-fmt**
-output channel and quietly keeps the bundled WebAssembly formatter — installing the binary is
-never required for the extension to work.
+binary is missing or fails to start, a warning says why and the bundled WebAssembly formatter
+stays — installing the binary is never required for the extension to work.
 
 The `sqlDialectFmt.*` settings you set are forwarded to the server, which restarts when one of them
 changes; settings left at their default do not override `sql-dialect-fmt.toml`. The server also
@@ -101,7 +121,7 @@ is a local process speaking LSP over stdio; it never touches the network.
 1. Install the extension.
 2. Open a `.sql`, `.snowsql`, or `.sfsql` file.
 3. If needed, choose **Change Language Mode** and select **Snowflake SQL**.
-4. Run **Format Document** (`Shift+Alt+F`) or **Format Selection**.
+4. Run **Format Document** (`Shift+Alt+F`; `Ctrl+Shift+I` on Linux) or **Format Selection**.
 
 This extension contributes syntax highlighting, language metadata, and a local formatter. It does
 not execute SQL against Snowflake or connect to any account. For CLI formatting and other

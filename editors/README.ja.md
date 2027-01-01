@@ -35,7 +35,24 @@ Visual Studio Code 用の Snowflake SQL 構文ハイライト**とフォーマ�
 
 この拡張機能は `snowflake-sql` ドキュメント用のフォーマッタを登録するため、**Format Document**、**Format Selection**、および `"editor.formatOnSave"` がそのまま動作します。CLI/LSP と同じ formatter を WebAssembly として同梱し、完全にローカルで実行します。ネットワークには何も送信されません。
 
-フォーマットは機械的に**ロスレスかつ冪等**です — パースできない入力は変更されずにそのまま通過し、`format(format(x)) == format(x)` が成り立ちます。
+フォーマットは機械的に**ロスレスかつ冪等**です — パースできない入力は変更されずにそのまま通過し、`format(format(x)) == format(x)` が成り立ちます。そのまま残した箇所には理由付きの下線を引き、**問題**にも出します。**Format Selection** は選択が触れる文全体を整形します。
+
+### プロジェクト設定 `sql-dialect-fmt.toml`
+
+CLI と同じく、ファイルから上へたどって最初に見つかる `sql-dialect-fmt.toml` に従います。エディタと CI の結果が揃います。自分で指定した設定はこのファイルより優先します。
+
+```toml
+indent_width = 4
+keyword_case = "lower"
+```
+
+### 書いたまま残す
+
+```sql
+-- fmt: off
+select   hand_aligned   from t;
+-- fmt: on
+```
 
 これらのファイルのデフォルトフォーマッタにするには、設定に以下を追加してください：
 
@@ -52,8 +69,8 @@ Visual Studio Code 用の Snowflake SQL 構文ハイライト**とフォーマ�
 | --- | --- | --- |
 | `sqlDialectFmt.dialect` | 未設定 | SQLダイアレクト。未設定なら文書の言語モードに従う（`.sql` は Snowflake）。 |
 | `sqlDialectFmt.lineWidth` | `80` | 折り返し前の目標行幅。 |
-| `sqlDialectFmt.useEditorIndentation` | `true` | active editor の `tabSize` を使う。 |
-| `sqlDialectFmt.indentWidth` | `2` | editor indentation を無効にした場合のスペース数。 |
+| `sqlDialectFmt.indentWidth` | `2` | インデント1段のスペース数。 |
+| `sqlDialectFmt.useEditorIndentation` | `false` | プロジェクト設定より優先して、エディタの `tabSize` でインデントする。 |
 | `sqlDialectFmt.keywordCase` | `upper` | SQL keyword を `upper` / `lower` / `preserve` に統一。 |
 | `sqlDialectFmt.selectItemLayout` | `vertical` | SELECT 項目を縦配置。`auto` なら行幅で判断。 |
 | `sqlDialectFmt.commaStyle` | `trailing` | 折返し時の comma を `trailing` / `leading` から選択。 |
@@ -78,10 +95,9 @@ Lint 診断、ホバードキュメント、補完、セマンティックハイ
 サーバーの実行中は **Format Document** / **Format Selection** / 保存時フォーマットもサーバーが
 担当し（最寄りの `sql-dialect-fmt.toml` に、自分で指定した設定を重ねます）、内蔵の
 WebAssembly フォーマッタは登録解除されるため、両者が競合することはありません。サーバーを
-有効にしてもバイナリが見つからない、または起動に失敗した場合、拡張機能は理由を
-**sql-dialect-fmt** 出力チャンネルに記録し、バンドルされた WebAssembly フォーマッタに静かに
-フォールバックします — 拡張機能が動作するためにバイナリのインストールが必須になることは
-ありません。
+有効にしてもバイナリが見つからない、または起動に失敗した場合は、理由を警告で知らせて
+バンドルされた WebAssembly フォーマッタを使います — 拡張機能が動作するためにバイナリの
+インストールが必須になることはありません。
 
 自分で指定した `sqlDialectFmt.*` 設定はサーバーに転送され、変更するとサーバーは再起動します。
 既定値のままの項目は `sql-dialect-fmt.toml` を上書きしません。サーバーは個別の診断を切り替える
@@ -93,7 +109,7 @@ stdio 上で LSP を話すローカルプロセスであり、ネットワーク
 1. 拡張機能をインストールします。
 2. `.sql`、`.snowsql`、または`.sfsql`ファイルを開きます。
 3. 必要に応じて、**言語モードの変更**を選択し、**Snowflake SQL**を選択します。
-4. **Format Document**（`Shift+Alt+F`）または **Format Selection** を実行します。
+4. **Format Document**（`Shift+Alt+F`、Linux は `Ctrl+Shift+I`）または **Format Selection** を実行します。
 
 この拡張機能は構文ハイライト、言語メタデータ、およびローカルフォーマッタを提供します。SQLをSnowflakeに対して実行したり、アカウントに接続したりすることはありません。CLIフォーマッティングやその他の統合については、[メインプロジェクトのREADME](https://github.com/hjosugi/sql-dialect-fmt#readme)を参照してください。
 

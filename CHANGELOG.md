@@ -9,24 +9,47 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ## [Unreleased]
 
+## [1.30.0] - 2027-01-01
+
 ### Fixed
 
-- VS Code: formatting no longer removes the blank lines between statements. An unset
-  `sqlDialectFmt.linesBetweenQueries` reached the formatter as `0`.
-- VS Code: a document's language mode (PostgreSQL, MySQL, …) picks the dialect again when
-  `sqlDialectFmt.dialect` is unset.
-- VS Code: in language server mode, `sql-dialect-fmt.toml` is applied again. Settings left at their
-  default were sent to the server and overrode the project's file.
-- VS Code: a language server that never answers is stopped after 10 seconds and the bundled
-  formatter takes over, instead of leaving documents with no formatter until the window reloads.
-- VS Code: turning the language server off or changing its path no longer logs
-  `Sending notification workspace/didChangeConfiguration failed`.
-- Language server: a `$/cancelRequest` (or any request) arriving between `shutdown` and `exit` no
-  longer makes the server exit with an error.
+- **Formatting could change what SQL does.** With a mistyped word (`wehre`), `LIKE ... ESCAPE`, or
+  `COLLATE`, a `;` was inserted in the middle of the statement, turning an `UPDATE` or `DELETE`
+  into one over every row. A `;` is now required before anything that is not a statement keyword,
+  the output check compares statement boundaries (also inside routine bodies), and `;` is never
+  added between statements, to SQL function bodies, to selections, or to Jinja / dbt templates.
+- Comments stay on the line they were written on and are no longer merged, repeated, or dropped.
+- A blank line after a header or section comment survives.
+- `JOIN ... USING` without `(` no longer panics the parser.
+- `RETURN :x` and `INTO :x` keep the space before the bind variable.
+- VS Code: selections are formatted as whole statements, parsed with the whole document.
+- VS Code: formatting no longer removes the blank lines between statements, and a document's
+  language mode picks the dialect again when `sqlDialectFmt.dialect` is unset.
+- VS Code: in language server mode, `sql-dialect-fmt.toml` is applied again.
+- VS Code: a language server that cannot start is reported once, without popups from the client
+  library; formatting keeps working while it starts.
+- Language server: a `$/cancelRequest` between `shutdown` and `exit` no longer makes it exit with
+  an error.
+
+### Added
+
+- `SELECT ... INTO <targets>` in Snowflake Scripting.
+- SnowSQL `!set` (and other client commands) and `&name` / `&{name}` substitutions.
+- VS Code: the bundled formatter follows `sql-dialect-fmt.toml` and shows why anything was left
+  unformatted.
+- Language server: completion offers the names in the file in the typed case; the outline lists
+  common table expressions.
+- `#` comments in MySQL-family highlighting, and backtick identifiers.
 
 ### Changed
 
-- VS Code: a running language server restarts when a setting it was given changes.
+- `editor.tabSize` no longer overrides the project file or `sqlDialectFmt.indentWidth` unless
+  `sqlDialectFmt.useEditorIndentation` is turned on (it is now off by default). The language server
+  does the same for clients that do not say.
+- A broken `sql-dialect-fmt.toml` is reported instead of formatting with the defaults.
+- A window function keeps its arguments on one line and wraps inside `OVER (...)`.
+- `SELECT *` and `ORDER BY` ordinal are information, not warnings.
+- Parsing is about three times faster; formatting is faster than 1.29.2.
 - Releases can publish to the VS Code Marketplace with Trusted Publishing (`VSCE_AUTH_MODE=oidc`).
 
 ## [1.29.2] - 2026-12-31
@@ -868,7 +891,10 @@ preserved, and `format(format(x)) == format(x)`.
 - `sql-dialect-fmt-tree-sitter`, `sql-dialect-fmt-test-fixtures`, and `sql-dialect-fmt-test-support` are
   internal crates and are **not published** to crates.io.
 
-[Unreleased]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.0...HEAD
+[Unreleased]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.30.0...HEAD
+[1.30.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.2...v1.30.0
+[1.29.2]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.1...v1.29.2
+[1.29.1]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.29.0...v1.29.1
 [1.29.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.28.0...v1.29.0
 [1.28.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.27.0...v1.28.0
 [1.27.0]: https://github.com/hjosugi/sql-dialect-fmt/compare/v1.26.0...v1.27.0

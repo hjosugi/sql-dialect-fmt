@@ -5,6 +5,9 @@
 
 [![CI](https://github.com/hjosugi/sql-dialect-fmt/actions/workflows/ci.yml/badge.svg)](https://github.com/hjosugi/sql-dialect-fmt/actions/workflows/ci.yml)
 
+手で SQL を揃えるのは書くのも読むのも時間がかかり、文の意味を変えうる整形ツールは無いより危険です。
+これを使うと、保存時と CI で同じ形に揃い、解釈できない箇所は書いたまま残して知らせます。
+
 Snowflake SQL と Databricks SQL を中核とする、Rust 製のフォーマッタ＋シンタックスハイライタ。`gofmt` / Prettier / Biome 流の opinionated な整形を目指します。字句解析とハイライトは [`sql-formatter`](https://github.com/sql-formatter-org/sql-formatter) の言語一覧を手本に、BigQuery / ClickHouse / DB2 / DB2 for i / DuckDB / Hive / MariaDB / MySQL / TiDB / N1QL / Oracle PL/SQL / PostgreSQL / Redshift / SingleStoreDB / Spark / SQLite / Transact-SQL / Trino / 標準 SQL を含む 21 方言に方言別ルールで対応します（深い整形品質は Snowflake/Databricks を先行）。
 
 整形は **無破壊・べき等** を機械的に保証します（パースできない入力は無変更で素通し、整形しても有意トークンとコメントは保存、`format(format(x)) == format(x)`）。
@@ -13,7 +16,7 @@ Snowflake SQL と Databricks SQL を中核とする、Rust 製のフォーマッ
 
 ```sh
 # crates.io から
-cargo install sql-dialect-fmt --version 1.29.0 --locked
+cargo install sql-dialect-fmt --version 1.29.2 --locked
 
 # このリポジトリから直接（`sql-dialect-fmt` バイナリが入る）
 cargo install --git https://github.com/hjosugi/sql-dialect-fmt sql-dialect-fmt
@@ -39,7 +42,7 @@ CI では同梱の composite action またはコンテナを使えます。
 ```
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.0 --check .
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/hjosugi/sql-dialect-fmt:1.29.2 --check .
 ```
 
 ## 使い方
@@ -85,7 +88,7 @@ repos:
 
 `editors/` で <kbd>F5</kbd> を押す（または生成した VSIX をインストールする）と、`.sql` ファイルで
 **Format Document** が使えます。キーワードの大小、SELECT 項目の縦/自動配置、leading/trailing
-comma、行幅、改行コード、エディタのインデント設定を指定できます。
+comma、行幅、改行コードを指定でき、最寄りの `sql-dialect-fmt.toml` に従います。
 
 ## 開発
 
