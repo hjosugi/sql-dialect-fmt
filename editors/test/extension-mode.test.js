@@ -83,6 +83,7 @@ function harness() {
         return new Disposable();
       },
       onDidChangeTextDocument: () => new Disposable(),
+      onDidSaveTextDocument: () => new Disposable(),
       onDidCloseTextDocument: () => new Disposable(),
     },
     window: {
@@ -109,7 +110,13 @@ function harness() {
       executeCommand() {},
     },
     languages: {
-      createDiagnosticCollection: () => ({ set() {}, delete() {}, clear() {}, dispose() {} }),
+      createDiagnosticCollection: () => ({
+        set() {},
+        has: () => false,
+        delete() {},
+        clear() {},
+        dispose() {},
+      }),
       registerDocumentFormattingEditProvider(_selector, provider) {
         return registration(documentProviders, provider);
       },

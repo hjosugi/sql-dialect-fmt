@@ -16,6 +16,8 @@ function vscodeMock(settings = {}) {
   const problems = new Map();
   const errors = [];
   const rangeProviders = [];
+  const changeListeners = [];
+  const saveListeners = [];
 
   class Disposable {
     constructor(dispose = () => {}) {
@@ -71,7 +73,14 @@ function vscodeMock(settings = {}) {
         onDidChangeConfiguration() {
           return new Disposable();
         },
-        onDidChangeTextDocument: () => new Disposable(),
+        onDidChangeTextDocument: (listener) => {
+          changeListeners.push(listener);
+          return new Disposable();
+        },
+        onDidSaveTextDocument: (listener) => {
+          saveListeners.push(listener);
+          return new Disposable();
+        },
         onDidCloseTextDocument: () => new Disposable(),
       },
       commands: {
@@ -83,6 +92,7 @@ function vscodeMock(settings = {}) {
       languages: {
         createDiagnosticCollection: () => ({
           set: (uri, notes) => problems.set(uri, notes),
+          has: (uri) => problems.has(uri),
           delete: (uri) => problems.delete(uri),
           clear: () => problems.clear(),
           dispose() {},
@@ -101,6 +111,8 @@ function vscodeMock(settings = {}) {
     rangeProviders,
     problems,
     errors,
+    changeListeners,
+    saveListeners,
   };
 }
 
@@ -286,8 +298,9 @@ test("the project file is followed, mistakes are shown, and selections stay whol
   assert.equal(await format(typo), typo);
   const [notes] = [...mock.problems.values()];
   assert.equal(notes.length, 1);
-  assert.equal(notes[0].range.start.offset, typo.indexOf("wehre"));
-  assert.match(notes[0].message, /^Nothing in this file was formatted: /);
+  // The whole line is underlined.
+  assert.deepEqual({ ...notes[0].range.start }, { line: 1, character: 0 });
+  assert.match(notes[0].message, /^Syntax error: .* Nothing in this file was formatted\. Fix it/);
 
   // A routine body with a mistake: the rest is formatted and the place is shown.
   const body =
@@ -313,6 +326,63 @@ test("the project file is followed, mistakes are shown, and selections stay whol
   assert.equal(await format("select 1;\n"), "select 1;\n");
   assert.equal(mock.errors.length, 1, "one popup per mistake");
   assert.match(mock.errors[0], /sql-dialect-fmt\.toml: line 1: unknown key `indent_widht`/);
+
+  await extension.deactivate();
+  for (const subscription of context.subscriptions) {
+    subscription.dispose?.();
+  }
+});
+
+test("notes stay while a document is edited and go once what they are about is fixed", async () => {
+  const mock = vscodeMock();
+  const extension = loadBundle(mock);
+  const context = {
+    subscriptions: [],
+    asAbsolutePath: (relativePath) => path.join(EDITORS_DIR, relativePath),
+  };
+  extension.activate(context);
+  await waitFor(() => mock.documentProviders.length === 1);
+
+  let text = "select 1;\nselect from where 1;\n";
+  const document = {
+    languageId: "snowflake-sql",
+    version: 1,
+    uri: { scheme: "untitled", fsPath: "Untitled-1" },
+    getText: () => text,
+    positionAt: (offset) => {
+      const before = text.slice(0, offset).split("\n");
+      return { line: before.length - 1, character: before.at(-1).length };
+    },
+    lineAt: (number) => {
+      const line = text.split("\n")[number];
+      return {
+        firstNonWhitespaceCharacterIndex: line.length - line.trimStart().length,
+        range: { end: { line: number, character: line.length } },
+      };
+    },
+  };
+  await mock.documentProviders[0].provideDocumentFormattingEdits(document, {});
+  assert.equal(mock.problems.get(document.uri)[0].range.start.line, 1);
+  assert.match(mock.problems.get(document.uri)[0].message, /read as Snowflake SQL/);
+
+  const edit = (next) => {
+    text = next;
+    document.version += 1;
+    for (const listener of mock.changeListeners) {
+      listener({ document, contentChanges: [{}] });
+    }
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 1200));
+
+  // A line added above: the note is still there, and moves with its line.
+  edit("-- note\nselect 1;\nselect from where 1;\n");
+  assert.ok(mock.problems.has(document.uri), "an edit elsewhere must not drop the note");
+  await settle();
+  assert.equal(mock.problems.get(document.uri)[0].range.start.line, 2);
+
+  edit("-- note\nselect 1;\nselect 2;\n");
+  await settle();
+  assert.equal(mock.problems.has(document.uri), false);
 
   await extension.deactivate();
   for (const subscription of context.subscriptions) {

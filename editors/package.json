@@ -51,7 +51,8 @@
     "onLanguage:sql-plsql",
     "onLanguage:sql-singlestoredb",
     "onLanguage:sql-tidb",
-    "onLanguage:sql-standard"
+    "onLanguage:sql-standard",
+    "onLanguage:sql"
   ],
   "keywords": [
     "snowflake",
@@ -96,16 +97,98 @@
       "[snowflake-sql]": {
         "editor.insertSpaces": true,
         "editor.tabSize": 2
+      },
+      "[sql-postgresql]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-mysql]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-mariadb]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-sqlite]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-transactsql]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-bigquery]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-clickhouse]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-duckdb]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-spark]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-databricks]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-redshift]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-trino]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-hive]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-db2]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-db2i]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-n1ql]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-plsql]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-singlestoredb]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-tidb]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
+      },
+      "[sql-standard]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2
       }
     },
     "commands": [
       {
         "command": "sqlDialectFmt.openSettings",
-        "title": "sql-dialect-fmt: Open Formatter Settings"
+        "category": "Snowflake SQL",
+        "title": "Open Formatter Settings"
       },
       {
         "command": "sqlDialectFmt.restartLanguageServer",
-        "title": "sql-dialect-fmt: Restart Language Server"
+        "category": "Snowflake SQL",
+        "title": "Restart Language Server"
       }
     ],
     "menus": {
@@ -118,7 +201,7 @@
     },
     "configuration": [
       {
-        "title": "Snowflake SQL: formatting",
+        "title": "Formatting",
         "order": 1,
         "properties": {
           "sqlDialectFmt.dialect": {
@@ -148,8 +231,32 @@
               "transactsql",
               "trino"
             ],
+            "enumItemLabels": [
+              "Follow the language mode",
+              "Snowflake",
+              "Databricks SQL",
+              "Spark SQL",
+              "BigQuery",
+              "ClickHouse",
+              "IBM DB2",
+              "DB2 for i",
+              "DuckDB",
+              "Apache Hive",
+              "MariaDB",
+              "MySQL",
+              "TiDB",
+              "Couchbase N1QL",
+              "Oracle PL/SQL",
+              "PostgreSQL",
+              "Amazon Redshift",
+              "SingleStoreDB",
+              "SQLite",
+              "Standard SQL",
+              "SQL Server (T-SQL)",
+              "Trino"
+            ],
             "default": "",
-            "markdownDescription": "SQL dialect. Empty follows each document's language mode (`.sql` files are Snowflake). For files under a `sql-dialect-fmt.toml`, that file decides the style and the formatting settings here are ignored, except this one when the file names no `dialect`."
+            "markdownDescription": "SQL dialect. `.sql` files are Snowflake unless set here or in the language mode. Under a `sql-dialect-fmt.toml`, that file decides the style: the formatting settings here are ignored, except this one when the file names no `dialect`. The command line does not read these settings, so name the dialect in that file for a team."
           },
           "sqlDialectFmt.lineWidth": {
             "order": 2,
@@ -197,7 +304,7 @@
               "auto"
             ],
             "default": "vertical",
-            "markdownDescription": "Use `vertical` for one top-level SELECT item per line, or `auto` to keep short lists inline and wrap at `lineWidth`."
+            "markdownDescription": "`vertical`: one selected column per line. `auto`: keep short column lists on one line."
           },
           "sqlDialectFmt.commaStyle": {
             "order": 7,
@@ -207,7 +314,7 @@
               "leading"
             ],
             "default": "trailing",
-            "description": "Place commas after the preceding item or before the following item when a list wraps."
+            "markdownDescription": "Where the comma goes in a list written one item per line: `trailing` writes `a,`, `leading` writes `, b`."
           },
           "sqlDialectFmt.lineEnding": {
             "order": 17,
@@ -218,7 +325,7 @@
               "crlf"
             ],
             "default": "auto",
-            "description": "Output line endings. Auto preserves the first line ending found in the document."
+            "markdownDescription": "Line endings of the result. `auto` keeps what the file has."
           },
           "sqlDialectFmt.dataTypeCase": {
             "order": 11,
@@ -229,7 +336,7 @@
               "preserve"
             ],
             "default": "preserve",
-            "description": "Letter case for built-in data-type words in type positions."
+            "description": "Letter case for data types, such as VARCHAR."
           },
           "sqlDialectFmt.functionCase": {
             "order": 10,
@@ -240,7 +347,7 @@
               "preserve"
             ],
             "default": "preserve",
-            "description": "Letter case for recognized function names."
+            "description": "Letter case for function names, such as COUNT."
           },
           "sqlDialectFmt.identifierCase": {
             "order": 12,
@@ -251,7 +358,7 @@
               "preserve"
             ],
             "default": "preserve",
-            "description": "Letter case for unquoted identifiers that are not keywords, types, or function names."
+            "description": "Letter case for table and column names written without quotes."
           },
           "sqlDialectFmt.logicalOperatorNewline": {
             "order": 8,
@@ -261,13 +368,13 @@
               "after"
             ],
             "default": "before",
-            "description": "Where AND/OR sit when a boolean expression wraps across lines."
+            "markdownDescription": "When a condition takes several lines, put `AND`/`OR` at the start of a line (`before`) or at its end (`after`)."
           },
           "sqlDialectFmt.denseOperators": {
             "order": 14,
             "type": "boolean",
             "default": false,
-            "description": "Pack binary operators without surrounding spaces (price+(price*tax))."
+            "markdownDescription": "No spaces around operators: `price+(price*tax)`."
           },
           "sqlDialectFmt.useTabs": {
             "order": 16,
@@ -279,32 +386,32 @@
             "order": 15,
             "type": "boolean",
             "default": false,
-            "description": "Place the statement-terminating semicolon on its own line."
+            "description": "Put the ; that ends a statement on its own line."
           },
           "sqlDialectFmt.linesBetweenQueries": {
             "order": 9,
             "type": ["integer", "null"],
             "default": null,
             "minimum": 0,
-            "markdownDescription": "Force this many blank lines between top-level statements. Leave unset to preserve the author's grouping."
+            "markdownDescription": "Put exactly this many empty lines between statements. Unset, yours are kept (at most one)."
           },
           "sqlDialectFmt.expressionWidth": {
             "order": 13,
             "type": ["integer", "null"],
             "default": null,
             "minimum": 1,
-            "markdownDescription": "Flat width cap for parenthesized lists before they wrap. Leave unset to use `sqlDialectFmt.lineWidth`."
+            "markdownDescription": "Write a list in brackets one item per line once it is longer than this, even if the line would fit. Unset, only `sqlDialectFmt.lineWidth` counts."
           },
           "sqlDialectFmt.useEditorIndentation": {
-            "order": 4,
+            "order": 18,
             "type": "boolean",
             "default": false,
-            "markdownDescription": "Indent with the editor's `editor.tabSize`, overriding `sqlDialectFmt.indentWidth` and the project's `sql-dialect-fmt.toml`. Off, the editor indents like the command line."
+            "markdownDescription": "Indent by the editor's `editor.tabSize` instead of `sqlDialectFmt.indentWidth` and the project's `sql-dialect-fmt.toml`. Files formatted this way can differ from what CI (the command line) expects."
         }
         }
       },
       {
-        "title": "Snowflake SQL: language server (optional)",
+        "title": "Language server (optional)",
         "order": 2,
         "properties": {
           "sqlDialectFmt.lsp.enabled": {
