@@ -787,6 +787,12 @@ pub(crate) fn print_untrimmed(doc: &Doc, opts: &PrintOptions) -> String {
                         mode: Mode::Break,
                         ..cmd
                     });
+                } else if let Some(newline) = out.rfind('\n') {
+                    // Already on a new line: indent it as this doc is, not as what ended the
+                    // line before was.
+                    out.truncate(newline + 1);
+                    push_indent(&mut out, cmd.indent, opts);
+                    col = cmd.indent;
                 }
             }
             Doc::Indent(inner) => cmds.push(Cmd {

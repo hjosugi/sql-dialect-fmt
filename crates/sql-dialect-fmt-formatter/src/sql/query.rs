@@ -158,6 +158,7 @@ impl Lowerer {
                 clauses.push(concat(vec![hard_line(), self.lower_node(node)]));
             }
         }
+        clauses.extend(self.lines_above_closer(node, R_PAREN));
         self.resume_after(R_PAREN);
         concat(vec![
             concat(head),

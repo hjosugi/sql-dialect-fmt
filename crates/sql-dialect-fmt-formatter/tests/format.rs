@@ -2013,6 +2013,32 @@ fn a_block_comment_moves_as_a_whole() {
 }
 
 #[test]
+fn a_comment_above_a_closing_bracket_stays_inside_it() {
+    for (source, expected) in [
+        (
+            "set (a, b) = (1, 'x'\n-- last\n);",
+            "SET (a, b) = (1, 'x'\n    -- last\n);\n",
+        ),
+        (
+            "select sum(a) over (order by d\n-- last\n) from t;",
+            "SELECT\n    sum(a) OVER (\n        ORDER BY d\n        -- last\n    )\nFROM t;\n",
+        ),
+        (
+            "select f(a\n-- last\n);",
+            "SELECT\n    f(\n        a\n        -- last\n    );\n",
+        ),
+        (
+            "copy into t from @s file_format = (type = csv skip_header = 1\n\n-- one\n-- two\n);",
+            "COPY INTO t\nFROM @s\nFILE_FORMAT = (\n    TYPE = csv\n    SKIP_HEADER = 1\n\n    -- one\n    -- two\n);\n",
+        ),
+    ] {
+        let formatted = fmt(source);
+        assert_eq!(formatted, expected);
+        assert_eq!(fmt(&formatted), formatted);
+    }
+}
+
+#[test]
 fn fmt_off_inside_a_statement_keeps_that_statement_only() {
     let kept = "with a as (\n-- fmt: off\n  select   1,2\n-- fmt: on\n) select * from a;\n";
     let source = format!("select   1;\n{kept}select   3;\n");

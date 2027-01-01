@@ -406,6 +406,27 @@ fn keeps_empty_line_before(token: &SyntaxToken, comma_style: CommaStyle) -> bool
     !opens && blank_line_before(token)
 }
 
+/// The comments on lines of their own above the bracket `closer`, to be written one level in from
+/// it.
+fn comments_inside(closer: &SyntaxToken, comments: &[CommentInfo]) -> Vec<Doc> {
+    let mut parts = vec![fresh_line()];
+    if blank_line_before(closer) {
+        parts.push(empty_line_if_starting_one());
+    }
+    let mut blank = false;
+    for (index, comment) in comments.iter().enumerate() {
+        if index > 0 {
+            parts.push(hard_line());
+            if blank {
+                parts.push(hard_line());
+            }
+        }
+        blank = comment.blank_after;
+        parts.push(comment.doc());
+    }
+    parts
+}
+
 /// Whether an empty line sets `token`, or the comments on their own lines in front of it, off
 /// from the code before.
 fn blank_line_before(token: &SyntaxToken) -> bool {
@@ -754,9 +775,19 @@ impl Lowerer {
         let mut parts = Vec::new();
         parts.push(self.take_line_comment_break());
         let has_leading = !leading.is_empty();
+        // Comments on lines of their own above a closing bracket are inside it, one level in.
+        let above_closer = matches!(token.kind(), R_PAREN | R_BRACKET | R_BRACE)
+            && leading.first().is_some_and(|comment| !comment.same_line)
+            && leading.iter().all(|comment| comment.ends_line);
         // Comments that started a line keep one, and never get ahead of a comment still waiting
         // for this line's end.
-        if leading.first().is_some_and(|comment| !comment.same_line)
+        if above_closer {
+            parts.push(break_parent());
+            parts.push(indent(concat(comments_inside(token, &leading))));
+            parts.push(hard_line());
+            self.prev = None;
+            self.prev_unary = false;
+        } else if leading.first().is_some_and(|comment| !comment.same_line)
             && leading.iter().any(|comment| comment.ends_line)
         {
             parts.push(break_parent());
@@ -772,6 +803,7 @@ impl Lowerer {
         if keeps_empty_line_before(token, self.ctx.comma_style) {
             parts.push(empty_line_if_starting_one());
         }
+        let leading = if above_closer { Vec::new() } else { leading };
         let mut comments = leading.into_iter().peekable();
         while let Some(comment) = comments.next() {
             parts.push(soft_space());

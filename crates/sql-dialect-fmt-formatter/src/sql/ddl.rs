@@ -538,8 +538,9 @@ impl Lowerer {
             return concat(head);
         }
 
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
-        let body = if items.is_empty() {
+        let body = if items.is_empty() && tail.is_empty() {
             text("()")
         } else {
             concat(vec![
@@ -547,6 +548,7 @@ impl Lowerer {
                 indent(concat(vec![
                     hard_line(),
                     join_items(items, false, hard_item_sep(self.ctx.comma_style)),
+                    concat(tail),
                 ])),
                 hard_line(),
                 text(")"),

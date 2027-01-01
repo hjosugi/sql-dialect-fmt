@@ -28,8 +28,9 @@ impl Lowerer {
                 segments.push(self.lower_node(node));
             }
         }
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
-        concat(vec![open_sep, paren_grouped_segments(segments)])
+        concat(vec![open_sep, paren_grouped_segments(segments, tail)])
     }
 
     pub(super) fn lower_logical_expr(&mut self, node: &SyntaxNode) -> Doc {
@@ -152,10 +153,11 @@ impl Lowerer {
                 inner.push(self.lower_node(&inner_node));
             }
         }
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
         let content = concat(vec![
             text("("),
-            indent(concat(vec![soft_line(), concat(inner)])),
+            indent(concat(vec![soft_line(), concat(inner), concat(tail)])),
             soft_line(),
             text(")"),
         ]);
@@ -471,13 +473,17 @@ fn has_empty_line_before_item(node: &SyntaxNode) -> bool {
     super::blank_line_before(&first) || comma.is_some_and(|comma| super::blank_line_before(&comma))
 }
 
-fn paren_grouped_segments(segments: Vec<Doc>) -> Doc {
-    if segments.is_empty() {
+fn paren_grouped_segments(segments: Vec<Doc>, tail: Vec<Doc>) -> Doc {
+    if segments.is_empty() && tail.is_empty() {
         return text("()");
     }
     group(concat(vec![
         text("("),
-        indent(concat(vec![soft_line(), join(line(), segments)])),
+        indent(concat(vec![
+            soft_line(),
+            join(line(), segments),
+            concat(tail),
+        ])),
         soft_line(),
         text(")"),
     ]))
