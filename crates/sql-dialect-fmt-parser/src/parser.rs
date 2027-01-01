@@ -124,10 +124,15 @@ impl<'a> Parser<'a> {
     /// accepting one as a name lets the statement parse and format instead of erroring on the
     /// braces. The placeholder is a single lexer token, so it slots in like any other name atom.
     pub(crate) fn at_name(&self) -> bool {
-        match self.nth(0) {
+        self.nth_name(0)
+    }
+
+    /// [`Self::at_name`] for the token `n` ahead.
+    pub(crate) fn nth_name(&self, n: usize) -> bool {
+        match self.nth(n) {
             SyntaxKind::QUOTED_IDENT | SyntaxKind::PLACEHOLDER => true,
             SyntaxKind::IDENT => self
-                .keyword_kind(self.pos)
+                .keyword_kind(self.pos + n)
                 .is_none_or(is_identifier_compatible_keyword),
             _ => false,
         }

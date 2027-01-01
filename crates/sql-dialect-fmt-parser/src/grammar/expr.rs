@@ -762,7 +762,7 @@ fn call_arg(p: &mut Parser, keywords: Option<ContextualKeyword>) {
 }
 
 fn arg(p: &mut Parser) {
-    if p.dialect().supports_lambda_expr() && p.at_name() && p.nth_at(2, ARROW) {
+    if p.dialect().supports_lambda_expr() && p.at_name() && p.nth_name(1) && p.nth_at(2, ARROW) {
         // A typed lambda parameter: `x INT -> x > 0`.
         let m = p.start();
         let parameter = p.start();
