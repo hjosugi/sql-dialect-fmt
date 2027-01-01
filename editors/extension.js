@@ -717,7 +717,8 @@ function showProblems(document, problems, hint, differs) {
   if (differs) {
     const diagnostic = new vscode.Diagnostic(
       underline(document, new vscode.Position(0, 0)),
-      `Formatted as ${differs}, which the command line and CI do not know: they read this file as Snowflake and would change it. Name it with dialect = "${differs}" in the sql-dialect-fmt.toml that covers this file.`,
+      // What to do comes first: the Problems view cuts a long line off.
+      `For CI, add dialect = "${differs}" to sql-dialect-fmt.toml: the command line would read this file as Snowflake and change it.`,
       vscode.DiagnosticSeverity.Information,
     );
     diagnostic.source = "sql-dialect-fmt";

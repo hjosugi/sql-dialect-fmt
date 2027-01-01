@@ -342,7 +342,7 @@ test("the project file is followed, mistakes are shown, and selections stay whol
     tabSize: 4,
   });
   const noteAbout = () => mock.problems.get(mysql.uri) ?? [];
-  assert.match(noteAbout()[0]?.message ?? "", /^Formatted as mysql, which the command line and CI/);
+  assert.match(noteAbout()[0]?.message ?? "", /^For CI, add dialect = "mysql" to sql-dialect-fmt\.toml/);
   fs.writeFileSync(config, 'keyword_case = "lower"\ndialect = "mysql"\n');
   await mock.documentProviders[0].provideDocumentFormattingEdits(mysql, {
     insertSpaces: true,
