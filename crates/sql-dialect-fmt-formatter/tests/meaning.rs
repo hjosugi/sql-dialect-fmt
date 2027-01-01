@@ -414,3 +414,18 @@ fn comments_that_started_a_line_are_not_glued_to_the_line_before() {
         "{out}"
     );
 }
+
+#[test]
+fn a_comment_at_the_end_of_a_block_statement_does_not_break_it_up() {
+    assert_eq!(
+        stable("begin\n  insert into t values (a) -- c\nend;\n"),
+        "BEGIN\n  INSERT INTO t\n  VALUES (a); -- c\nEND;\n"
+    );
+}
+
+#[test]
+fn two_line_comments_are_never_joined_into_one() {
+    let out = stable("select 1 from t where d = current_date () -- a\n-- b\n;\n");
+    assert!(!out.contains("-- a -- b"), "{out}");
+    assert!(out.contains("-- a\n") && out.contains("-- b\n"), "{out}");
+}

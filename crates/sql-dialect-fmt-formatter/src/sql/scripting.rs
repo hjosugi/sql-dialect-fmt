@@ -21,10 +21,7 @@ impl Lowerer {
                 parts.push(hard_line());
             }
             self.reset();
-            parts.push(self.lower_node(&stmt));
-            if super::terminates(&stmt, true) {
-                parts.push(self.terminator(&stmt));
-            }
+            parts.push(self.lower_terminated(&stmt));
         }
         indent(concat(parts))
     }
@@ -90,8 +87,7 @@ impl Lowerer {
             } else if let Some(node) = child.as_node() {
                 body.push(hard_line());
                 self.reset();
-                body.push(self.lower_node(node));
-                body.push(self.terminator(node));
+                body.push(self.lower_terminated(node));
             }
         }
         concat(vec![head, indent(concat(body))])

@@ -256,6 +256,23 @@ impl Comments {
         self.trailing.remove(&offset(token)).unwrap_or_default()
     }
 
+    /// The `--` comments that ended the line of the last code of `stmt`.
+    pub(super) fn take_line_end(&mut self, stmt: &SyntaxNode) -> Vec<CommentInfo> {
+        let Some(last) = std::iter::successors(stmt.last_token(), SyntaxToken::prev_token)
+            .find(|token| !token.kind().is_trivia())
+        else {
+            return Vec::new();
+        };
+        let (line, block): (Vec<CommentInfo>, Vec<CommentInfo>) = self
+            .take_trailing(&last)
+            .into_iter()
+            .partition(|comment| comment.is_line);
+        if !block.is_empty() {
+            self.trailing.insert(offset(&last), block);
+        }
+        line
+    }
+
     /// Pull comments attached to the final significant token out of the statement body. The source
     /// has no semicolon token there, but the formatter synthesizes one.
     pub(super) fn take_statement_end_comments(&mut self, stmt: &SyntaxNode) -> Vec<CommentInfo> {

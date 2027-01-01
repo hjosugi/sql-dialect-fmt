@@ -483,35 +483,43 @@ impl Lowerer {
         }
     }
 
+    /// A statement of a block, with the `;` written after it.
+    fn lower_terminated(&mut self, stmt: &SyntaxNode) -> Doc {
+        if !terminates(stmt, true) {
+            return self.lower_node(stmt);
+        }
+        // What ended the statement's line ends it after the `;`, without breaking up the statement.
+        let line_end = self.comments.take_line_end(stmt);
+        let body = self.lower_node(stmt);
+        concat(vec![body, self.terminator(stmt, line_end)])
+    }
+
     /// The `;` written after `stmt`, with the comments that stood around the source's.
-    fn terminator(&mut self, stmt: &SyntaxNode) -> Doc {
-        let Some(semicolon) = following(stmt)
+    fn terminator(&mut self, stmt: &SyntaxNode, line_end: Vec<CommentInfo>) -> Doc {
+        let semicolon = following(stmt)
             .filter_map(|element| element.into_token())
             .find(|token| !token.kind().is_trivia())
-            .filter(|token| token.kind() == SEMICOLON)
-        else {
-            return text(";");
-        };
+            .filter(|token| token.kind() == SEMICOLON);
         let mut parts = Vec::new();
         let mut own_line = false;
-        for comment in self.comments.take_before_semicolon(&semicolon) {
-            if comment.same_line && !comment.is_line {
-                parts.push(space());
-            } else {
-                parts.push(hard_line());
-                own_line = true;
+        let mut after = line_end;
+        if let Some(semicolon) = &semicolon {
+            for comment in self.comments.take_before_semicolon(semicolon) {
+                if comment.same_line && !comment.is_line {
+                    parts.push(space());
+                } else {
+                    parts.push(hard_line());
+                    own_line = true;
+                }
+                parts.push(text(comment.text));
             }
-            parts.push(text(comment.text));
+            after.extend(self.comments.take_trailing(semicolon));
         }
         if own_line {
             parts.push(hard_line());
         }
         parts.push(text(";"));
 
-        let mut after = self.comments.take_trailing(&semicolon);
-        if after.is_empty() {
-            return concat(parts);
-        }
         // One `--` comment can end the line. What does not fit leads whatever comes next, which
         // places it as it places any comment on a line of its own.
         let fits = after
@@ -519,8 +527,10 @@ impl Lowerer {
             .position(|comment| comment.is_line)
             .map_or(after.len(), |index| index + 1);
         let mut rest = after.split_off(fits);
-        let next = std::iter::successors(semicolon.next_token(), SyntaxToken::next_token)
-            .find(|token| !token.kind().is_trivia());
+        let next = semicolon.as_ref().and_then(|semicolon| {
+            std::iter::successors(semicolon.next_token(), SyntaxToken::next_token)
+                .find(|token| !token.kind().is_trivia())
+        });
         if let Some(next) = next.filter(|_| !rest.is_empty()) {
             for comment in &mut rest {
                 comment.same_line = false;
@@ -531,20 +541,8 @@ impl Lowerer {
         } else {
             after.append(&mut rest);
         }
-        let Some(ends_line) = after.last().map(|comment| comment.is_line) else {
-            return concat(parts);
-        };
-        let mut comments = Vec::new();
-        for comment in after {
-            comments.push(space());
-            comments.push(text(comment.text));
-        }
-        if ends_line {
-            parts.push(comment_suffix(concat(comments)));
-            parts.push(break_parent());
-        } else {
-            parts.extend(comments);
-        }
+        parts.extend(self.render_trailing(after));
+        self.after_block_comment = false;
         concat(parts)
     }
 
@@ -720,22 +718,7 @@ impl Lowerer {
         self.advance(token.kind());
         parts.push(sep);
         parts.push(rendered);
-        let mut line_commented = false;
-        for comment in trailing {
-            if comment.is_line {
-                // A line comment must end its line: defer it, and force the line to break. A
-                // second one cannot share that line.
-                let lead = if line_commented { hard_line() } else { space() };
-                line_commented = true;
-                parts.push(comment_suffix(concat(vec![lead, text(comment.text)])));
-                parts.push(break_parent());
-                self.line_comment_pending = true;
-            } else {
-                parts.push(space());
-                parts.push(text(comment.text));
-                self.after_block_comment = true;
-            }
-        }
+        parts.extend(self.render_trailing(trailing));
         concat(parts)
     }
 
@@ -791,10 +774,19 @@ impl Lowerer {
 
     /// The comments trailing `token`, for a layout that writes the token without [`Self::token`].
     fn trailing_comments(&mut self, token: &SyntaxToken) -> Vec<Doc> {
+        let comments = self.comments.take_trailing(token);
+        self.render_trailing(comments)
+    }
+
+    fn render_trailing(&mut self, comments: Vec<CommentInfo>) -> Vec<Doc> {
         let mut parts = Vec::new();
-        for comment in self.comments.take_trailing(token) {
+        for comment in comments {
             if comment.is_line {
-                parts.push(comment_suffix(concat(vec![space(), text(comment.text)])));
+                // A line comment must end its line: defer it, and force the line to break.
+                parts.push(comment_suffix(concat(vec![
+                    soft_space(),
+                    text(comment.text),
+                ])));
                 parts.push(break_parent());
                 self.line_comment_pending = true;
             } else {

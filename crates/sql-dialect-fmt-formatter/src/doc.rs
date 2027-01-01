@@ -669,6 +669,16 @@ pub(crate) fn print_untrimmed(doc: &Doc, opts: &PrintOptions) -> String {
             Doc::LineSuffix(inner) => line_suffixes.push(Cmd { doc: inner, ..cmd }),
             Doc::BreakParent => {}
             Doc::CommentSuffix(inner) => {
+                // One `--` comment ends a line: the next one goes on a line of its own.
+                if comment_waiting {
+                    cmds.push(cmd);
+                    cmds.push(Cmd {
+                        doc: &NEWLINE,
+                        mode: Mode::Break,
+                        ..cmd
+                    });
+                    continue;
+                }
                 line_suffixes.push(Cmd { doc: inner, ..cmd });
                 comment_waiting = true;
             }
