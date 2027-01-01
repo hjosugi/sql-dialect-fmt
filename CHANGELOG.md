@@ -18,6 +18,8 @@ The published crates share a single workspace version (see `RELEASING.md`).
   into one over every row. A `;` is now required before anything that is not a statement keyword,
   the output check compares statement boundaries (also inside routine bodies), and `;` is never
   added between statements, to SQL function bodies, to selections, or to Jinja / dbt templates.
+  To find statements an older version already cut, run `--check` on the folder with this one: the
+  leftover half is reported as a syntax error.
 - Comments stay on the line they were written on and are no longer merged, repeated, or dropped,
   including before `AND`/`OR`, after a `;` inside a block, before a `;`, beside brackets, above
   leading commas, and under a commented clause.
@@ -49,8 +51,16 @@ The published crates share a single workspace version (see `RELEASING.md`).
   variable named `break` is no longer up-cased.
 - Language server: a file the project's `exclude` covers is left alone. It was formatted.
 - VS Code: the status bar names the line as it is after formatting, not before.
-- VS Code: warnings stay until what they are about is fixed. Formatting, or any keystroke, removed
-  them all.
+- A syntax error is reported once for its statement, in the CLI, the editor and the language
+  server. One mistake listed several lines, most with nothing wrong on them. A name such as
+  `AS 件数` is reported as needing double quotes.
+- `RETURNS`, `LANGUAGE`, `EXECUTE AS` and `AS` written on lines of their own stay there. They were
+  joined whenever they fit on one line.
+- VS Code: warnings stay until what they are about is fixed, and come back when an undo brings the
+  mistake back. Formatting, or any keystroke, removed them all. The underline starts at the place,
+  and a mistake in `sql-dialect-fmt.toml` shows when that file is saved.
+- VS Code: formatting by a language mode's dialect that the command line does not know of says so
+  when CI would then disagree, and how to name the dialect.
 - VS Code: an unquoted `file://` path is no longer coloured as a comment.
 - Language server: what was left as written is a warning in the file, not only a line in the
   output channel; `$$` bodies keep the editor's colours; a keyword is no longer offered twice.
