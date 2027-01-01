@@ -171,10 +171,15 @@ impl Lowerer {
     fn lower_create_object(&mut self, node: &SyntaxNode) -> Doc {
         let mut head = Vec::new();
         let mut clauses = Vec::new();
+        let mut body_as = None;
         for child in node.children_with_tokens() {
             if let Some(token) = child.as_token() {
-                if token.kind().is_trivia() || token.kind() == AS_KW {
-                    continue; // `AS` is re-synthesized on the body's own line below
+                if token.kind().is_trivia() {
+                    continue;
+                }
+                if token.kind() == AS_KW {
+                    body_as = Some(token.clone()); // written on the body's own line below
+                    continue;
                 }
                 head.push(self.token(token));
             } else if let Some(node) = child.into_node() {
@@ -190,9 +195,14 @@ impl Lowerer {
                     // The `AS <body>` query/statement: `AS` flush on its own line, body below.
                     _ => {
                         self.reset();
+                        let keyword = match body_as.take() {
+                            Some(token) => self.token(&token),
+                            None => self.synth_kw("AS"),
+                        };
+                        self.reset();
                         clauses.push(concat(vec![
                             hard_line(),
-                            self.synth_kw("AS"),
+                            keyword,
                             hard_line(),
                             self.lower_query(&node),
                         ]));

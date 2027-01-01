@@ -28,7 +28,7 @@ use super::{lower_source, Ctx};
 
 /// Embedded routine bodies formatted during the multiline-token safety pass. Lowering consumes
 /// these values instead of running the embedded formatter a second time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PreparedRoutineBodies {
     bodies: Vec<(usize, String)>,
 }

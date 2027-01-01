@@ -33,7 +33,7 @@ mod routine_body;
 mod scripting;
 mod spacing;
 
-use comments::{follows_code_on_line, CommentInfo, Comments};
+use comments::{follows_code_on_line, Anchors, CommentInfo, Comments};
 pub(crate) use routine_body::{
     prepare_routine_bodies_with_trailing_space, token_text_may_be_reformatted,
     PreparedRoutineBodies,
@@ -406,31 +406,35 @@ fn lower_stmt(
     ctx: Ctx,
     prepared_routine_bodies: Option<PreparedRoutineBodies>,
 ) -> LoweredStmt {
-    let mut comments = Comments::build(stmt);
-    let end_comments = comments.take_statement_end_comments(stmt);
-    let mut low = Lowerer::new(ctx, comments);
-    // Hoist the statement's own leading comments above its first group, so a banner comment does
-    // not force the first construct (e.g. the SELECT list) to explode.
-    let prefix = low.statement_leading(stmt);
-    let body = match (stmt.kind(), prepared_routine_bodies) {
-        (CREATE_STMT, Some(mut prepared)) if routine_body::is_create_routine(stmt) => {
-            low.lower_create_routine_prepared(stmt, &mut prepared)
+    // Comments stay with the token they were written beside. The layout writes some brackets
+    // itself, so a comment beside one of those has no place that way: then anchor comments to
+    // words and values only, and lay the statement out again.
+    for anchors in [Anchors::Tokens, Anchors::Words] {
+        let mut comments = Comments::build(stmt, anchors);
+        let end_comments = comments.take_statement_end_comments(stmt);
+        let mut low = Lowerer::new(ctx, comments);
+        // Hoist the statement's own leading comments above its first group, so a banner comment
+        // does not force the first construct (e.g. the SELECT list) to explode.
+        let prefix = low.statement_leading(stmt);
+        let body = match (stmt.kind(), prepared_routine_bodies.clone()) {
+            (CREATE_STMT, Some(mut prepared)) if routine_body::is_create_routine(stmt) => {
+                low.lower_create_routine_prepared(stmt, &mut prepared)
+            }
+            (SELECT_STMT, _) => low.lower_select(stmt),
+            _ => low.lower_node(stmt),
+        };
+        if low.comments.all_placed() {
+            return LoweredStmt {
+                body: concat(vec![prefix, body]),
+                end_comments,
+            };
         }
-        (SELECT_STMT, _) => low.lower_select(stmt),
-        _ => low.lower_node(stmt),
-    };
-    if low.comments.all_placed() {
-        LoweredStmt {
-            body: concat(vec![prefix, body]),
-            end_comments,
-        }
-    } else {
-        // Verbatim up to the last code token: the comments inside that slice must not be emitted
-        // a second time.
-        LoweredStmt {
-            body: trimmed_text(stmt),
-            end_comments: comments::after_code(stmt),
-        }
+    }
+    // Verbatim up to the last code token: the comments inside that slice must not be emitted a
+    // second time.
+    LoweredStmt {
+        body: trimmed_text(stmt),
+        end_comments: comments::after_code(stmt),
     }
 }
 
@@ -490,7 +494,11 @@ impl Lowerer {
     /// the body, so they are indented with it.
     fn closing_comments(&mut self, closer: &SyntaxToken) -> Doc {
         let comments = self.comments.take_leading(closer);
-        if comments.iter().any(|comment| comment.same_line) {
+        // One written in front of the keyword on its line stays there.
+        if comments
+            .iter()
+            .any(|comment| comment.same_line || !comment.ends_line)
+        {
             self.comments.put_leading(closer, comments);
             return empty();
         }

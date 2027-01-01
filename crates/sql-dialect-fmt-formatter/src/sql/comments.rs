@@ -32,10 +32,19 @@ pub(super) struct Comments {
     before_semicolon: HashMap<u32, Vec<CommentInfo>>,
 }
 
+/// Which tokens a comment may be attached to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Anchors {
+    /// Every token the layout normally writes as it is.
+    Tokens,
+    /// Words and values only, for statements whose brackets the layout rewrites.
+    Words,
+}
+
 impl Comments {
     /// Walk the statement's tokens in order, assigning each comment to a significant token:
     /// trailing the previous token when on the same line, otherwise leading the next one.
-    pub(super) fn build(stmt: &SyntaxNode) -> Self {
+    pub(super) fn build(stmt: &SyntaxNode, anchors: Anchors) -> Self {
         let mut comments = Comments::default();
         let mut last_significant: Option<u32> = None;
         let mut anchor_kind = None;
@@ -76,12 +85,15 @@ impl Comments {
                 if last_significant.is_none() && follows_code_on_line(&token) {
                     continue;
                 }
-                // A comment just inside a bracket, or `a, /* b */ c`, belongs to what follows. A
+                // A comment just inside a bracket, `a, /* b */ c` or `f(x) /* b */ as y` belongs
+                // to what follows. A
                 // stray comma after the bracket changes nothing: the comment would end up next to
                 // the bracket, and move again on the next run.
                 let opens = |kind| matches!(kind, Some(L_PAREN | L_BRACKET | L_BRACE));
                 let inside = opens(previous) || (previous == Some(COMMA) && opens(anchor_kind));
-                let labels = matches!(previous, Some(COMMA | SEMICOLON))
+                let closed = anchors == Anchors::Words
+                    && matches!(previous, Some(R_PAREN | R_BRACKET | R_BRACE));
+                let labels = (closed || matches!(previous, Some(COMMA | SEMICOLON)))
                     && kind != COMMENT
                     && precedes_code_on_line(&token);
                 if inside || labels {
@@ -144,6 +156,19 @@ impl Comments {
                         .or_default()
                         .append(&mut pending_leading);
                 }
+            }
+
+            // Brackets are transparent too when the layout rewrites them.
+            if anchors == Anchors::Words
+                && matches!(
+                    kind,
+                    L_PAREN | R_PAREN | L_BRACKET | R_BRACKET | L_BRACE | R_BRACE
+                )
+                && last_significant.is_some()
+            {
+                previous = Some(kind);
+                newline_since = false;
+                continue;
             }
 
             // A significant token: it owns any pending leading comments and becomes the new anchor.
