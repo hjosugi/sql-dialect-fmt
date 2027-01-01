@@ -17,7 +17,7 @@ use sql_dialect_fmt_syntax::{Dialect, SyntaxElement, SyntaxKind, SyntaxNode, Syn
 use SyntaxKind::*;
 
 use crate::doc::{
-    break_parent, comment_suffix, concat, empty, fresh_line, hard_line, soft_space,
+    break_parent, comment_suffix, concat, empty, fresh_line, hard_line, indent, soft_space,
     source_code_slice, space, text, Doc,
 };
 use crate::{CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout};
@@ -160,9 +160,34 @@ fn lower_source_impl(
             .map(|prepared| prepared.take_for_node(&stmt));
         let lowered = lower_stmt(&stmt, ctx, statement_bodies);
         parts.push(lowered.body);
+        // Comments on lines of their own before the source's `;` (a condition commented out at the
+        // end of a statement) stay above it, not after it.
+        let mut end_comments = lowered.end_comments;
+        let mut held = Vec::new();
+        let mut held_tokens = Vec::new();
+        if has_semicolon(&stmt) {
+            end_comments.retain(|comment| {
+                if !comment.same_line {
+                    held.push(comment.text.clone());
+                }
+                comment.same_line
+            });
+            for token in following(&stmt)
+                .map_while(|element| element.into_token())
+                .take_while(|token| token.kind() != SEMICOLON)
+                .filter(|token| token.kind().is_comment() && !follows_code_on_line(token))
+            {
+                held.push(token.text().trim_end().to_string());
+                held_tokens.push(token);
+            }
+        }
         // A `GO` batch separator is a bare line, not a semicolon-terminated statement.
         if !matches!(stmt.kind(), GO_STMT | TEMPLATE_STMT) && terminates(&stmt, terminate_last) {
-            if ctx.newline_before_semicolon {
+            if ctx.newline_before_semicolon || !held.is_empty() {
+                for comment in held {
+                    parts.push(hard_line());
+                    parts.push(text(comment));
+                }
                 parts.push(hard_line());
             }
             parts.push(text(";"));
@@ -170,18 +195,25 @@ fn lower_source_impl(
         emitted = true;
         // A comment that ended the statement's line still ends it, now after the `;`.
         comments.line_open = true;
-        for comment in lowered.end_comments {
+        for comment in end_comments {
             comments.push(&mut parts, comment.text, comment.is_line, comment.same_line);
         }
         // Comments between this statement and the next: before or after its `;`, or at the end.
-        let rest = std::iter::successors(stmt.next_sibling_or_token(), |element| {
-            element.next_sibling_or_token()
+        let rest = following(&stmt).filter(|element| {
+            element
+                .as_token()
+                .is_none_or(|token| !held_tokens.contains(token))
         });
         comments.take_root(&mut parts, rest);
     }
-    for comment in comments.carried {
+    // A comment at the end of the file keeps the empty line that set it off.
+    let closing_blank = closing_comment(root).is_some_and(|comment| blank_line_before(&comment));
+    for (index, comment) in comments.carried.into_iter().enumerate() {
         if !parts.is_empty() {
             parts.push(hard_line());
+            if index == 0 && closing_blank {
+                parts.push(hard_line());
+            }
         }
         parts.push(comment);
     }
@@ -228,6 +260,30 @@ impl Trailing {
             self.token(parts, &token);
         }
     }
+}
+
+/// The first comment on a line of its own after the last code of the source.
+fn closing_comment(root: &SyntaxNode) -> Option<SyntaxToken> {
+    let last = root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .last()?;
+    std::iter::successors(last.next_token(), SyntaxToken::next_token)
+        .find(|token| token.kind().is_comment() && !follows_code_on_line(token))
+}
+
+fn following(node: &SyntaxNode) -> impl Iterator<Item = SyntaxElement> {
+    std::iter::successors(node.next_sibling_or_token(), |element| {
+        element.next_sibling_or_token()
+    })
+}
+
+/// Whether the source ends `stmt` with a `;`.
+fn has_semicolon(stmt: &SyntaxNode) -> bool {
+    following(stmt)
+        .find(|element| !element.kind().is_trivia())
+        .is_some_and(|element| element.kind() == SEMICOLON)
 }
 
 /// Whether to write `;` after `stmt`: one follows it in the source (or a `GO` separator does), or
@@ -292,6 +348,27 @@ fn follows_blank_line_after_comment(stmt: &SyntaxNode) -> bool {
             kind => return kind.is_comment() && newlines > 1,
         }
         previous = token.prev_token();
+    }
+    false
+}
+
+/// Whether an empty line sets `token`, or the comments on their own lines in front of it, off
+/// from the code before.
+fn blank_line_before(token: &SyntaxToken) -> bool {
+    let mut trivia: Vec<_> = std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .take_while(|token| token.kind().is_trivia())
+        .collect();
+    trivia.reverse();
+    let mut newlines = 0;
+    for token in trivia {
+        match token.kind() {
+            NEWLINE => newlines += 1,
+            kind if kind.is_comment() && newlines > 0 => break,
+            _ => {}
+        }
+        if newlines > 1 {
+            return true;
+        }
     }
     false
 }
@@ -385,6 +462,47 @@ impl Lowerer {
             line_comment_pending: false,
             after_block_comment: false,
         }
+    }
+
+    /// The `;` written after `stmt`, below any comments that stood between them.
+    fn terminator(&mut self, stmt: &SyntaxNode) -> Doc {
+        let held = stmt
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .last()
+            .map(|token| self.comments.take_before_semicolon(&token))
+            .unwrap_or_default();
+        if held.is_empty() {
+            return text(";");
+        }
+        let mut parts = Vec::new();
+        for comment in held {
+            parts.push(hard_line());
+            parts.push(text(comment.text));
+        }
+        parts.push(hard_line());
+        parts.push(text(";"));
+        concat(parts)
+    }
+
+    /// The comments written on their own lines before a keyword that closes a body: they belong to
+    /// the body, so they are indented with it.
+    fn closing_comments(&mut self, closer: &SyntaxToken) -> Doc {
+        let comments = self.comments.take_leading(closer);
+        if comments.iter().any(|comment| comment.same_line) {
+            self.comments.put_leading(closer, comments);
+            return empty();
+        }
+        let mut parts = Vec::new();
+        for (index, comment) in comments.into_iter().enumerate() {
+            parts.push(hard_line());
+            if index == 0 && blank_line_before(closer) {
+                parts.push(hard_line());
+            }
+            parts.push(text(comment.text));
+        }
+        indent(concat(parts))
     }
 
     /// The separator (a space or nothing) that belongs before a token of kind `cur`.

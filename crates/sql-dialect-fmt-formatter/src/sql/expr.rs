@@ -36,35 +36,24 @@ impl Lowerer {
         let Some(op) = logical_chain_operator(node) else {
             return self.lower_children(node);
         };
-        let mut operands = Vec::new();
-        self.collect_logical_operands(node, op, &mut operands);
-        if operands.len() < 2 {
+        if !is_logical_chain(node, op) {
             return self.lower_children(node);
         }
+        let mut operands = Vec::new();
+        self.collect_logical_operands(node, op, &mut operands, &mut None);
 
         let mut operands = operands.into_iter();
-        let mut parts = vec![operands.next().expect("len checked")];
-        let op_doc = self.synth_kw(match op {
-            AND_KW => "AND",
-            OR_KW => "OR",
-            _ => unreachable!("logical_chain_operator only returns AND/OR"),
-        });
+        let (_, first) = operands.next().expect("a chain has two operands");
+        let mut parts = vec![first];
         let mut tail = Vec::new();
-        match self.ctx.logical_operator_newline {
-            LogicalOperatorNewline::Before => {
-                for operand in operands {
-                    tail.push(line());
-                    tail.push(op_doc.clone());
-                    tail.push(space());
-                    tail.push(operand);
+        for (operator, operand) in operands {
+            let operator = operator.unwrap_or_else(empty);
+            match self.ctx.logical_operator_newline {
+                LogicalOperatorNewline::Before => {
+                    tail.extend([line(), operator, space(), operand]);
                 }
-            }
-            LogicalOperatorNewline::After => {
-                for operand in operands {
-                    tail.push(space());
-                    tail.push(op_doc.clone());
-                    tail.push(line());
-                    tail.push(operand);
+                LogicalOperatorNewline::After => {
+                    tail.extend([space(), operator, line(), operand]);
                 }
             }
         }
@@ -72,20 +61,33 @@ impl Lowerer {
         group(concat(parts))
     }
 
-    fn collect_logical_operands(&mut self, node: &SyntaxNode, op: SyntaxKind, out: &mut Vec<Doc>) {
-        if node.kind() == BIN_EXPR && logical_chain_operator(node) == Some(op) {
+    /// The operands of an `AND`/`OR` chain in order, each with the operator written before it.
+    /// The operators are the source's own tokens, so a comment beside one has a place to go.
+    fn collect_logical_operands(
+        &mut self,
+        node: &SyntaxNode,
+        op: SyntaxKind,
+        out: &mut Vec<(Option<Doc>, Doc)>,
+        operator: &mut Option<Doc>,
+    ) {
+        if is_logical_chain(node, op) {
             let children: Vec<_> = node.children().collect();
-            if children.len() == 2 {
-                self.collect_logical_operands(&children[0], op, out);
-                self.reset();
-                self.collect_logical_operands(&children[1], op, out);
-                return;
-            }
+            self.collect_logical_operands(&children[0], op, out, operator);
+            self.reset();
+            *operator = node
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| token.kind() == op)
+                .map(|token| self.token(&token));
+            self.reset();
+            self.collect_logical_operands(&children[1], op, out, operator);
+            return;
         }
         if !out.is_empty() {
             self.reset();
         }
-        out.push(self.lower_node(node));
+        let operand = self.lower_node(node);
+        out.push((operator.take(), operand));
     }
 
     /// A type name. Ordinary types render exactly like [`Self::lower_children`]; Oracle anchored
@@ -390,6 +392,12 @@ fn paren_grouped_segments(segments: Vec<Doc>) -> Doc {
         soft_line(),
         text(")"),
     ]))
+}
+
+fn is_logical_chain(node: &SyntaxNode, op: SyntaxKind) -> bool {
+    node.kind() == BIN_EXPR
+        && logical_chain_operator(node) == Some(op)
+        && node.children().count() == 2
 }
 
 fn logical_chain_operator(node: &SyntaxNode) -> Option<SyntaxKind> {

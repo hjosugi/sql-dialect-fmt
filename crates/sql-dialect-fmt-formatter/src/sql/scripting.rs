@@ -1,10 +1,10 @@
 //! Snowflake Scripting lowering (Phase 8): blocks, branches, loops, and exception handlers —
 //! keyword lines flush, statement-list bodies indented.
 
-use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode};
+use sql_dialect_fmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use SyntaxKind::*;
 
-use crate::doc::{concat, empty, hard_line, indent, text, Doc};
+use crate::doc::{concat, empty, hard_line, indent, Doc};
 
 use super::Lowerer;
 
@@ -14,12 +14,16 @@ impl Lowerer {
     /// the caller emits the surrounding keyword lines (`BEGIN`/`END`, `THEN`, `DO`, …).
     fn lower_block_body(&mut self, list: &SyntaxNode) -> Doc {
         let mut parts = Vec::new();
-        for stmt in list.children() {
+        for (index, stmt) in list.children().enumerate() {
             parts.push(hard_line());
+            // The author's grouping of statements, as between top-level ones.
+            if index > 0 && first_code_token(&stmt).is_some_and(|t| super::blank_line_before(&t)) {
+                parts.push(hard_line());
+            }
             self.reset();
             parts.push(self.lower_node(&stmt));
             if super::terminates(&stmt, true) {
-                parts.push(text(";"));
+                parts.push(self.terminator(&stmt));
             }
         }
         indent(concat(parts))
@@ -44,6 +48,7 @@ impl Lowerer {
                         started = true;
                     }
                     END_KW => {
+                        parts.push(self.closing_comments(token));
                         parts.push(hard_line());
                         self.reset();
                         parts.push(self.token(token));
@@ -86,7 +91,7 @@ impl Lowerer {
                 body.push(hard_line());
                 self.reset();
                 body.push(self.lower_node(node));
-                body.push(text(";"));
+                body.push(self.terminator(node));
             }
         }
         concat(vec![head, indent(concat(body))])
@@ -199,6 +204,7 @@ impl Lowerer {
                     continue;
                 }
                 if break_before(token.kind()) {
+                    parts.push(self.closing_comments(token));
                     parts.push(hard_line());
                     self.reset();
                 }
@@ -213,4 +219,10 @@ impl Lowerer {
         }
         concat(parts)
     }
+}
+
+fn first_code_token(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| !token.kind().is_trivia())
 }

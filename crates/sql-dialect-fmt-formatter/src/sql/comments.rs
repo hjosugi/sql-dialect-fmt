@@ -28,6 +28,8 @@ pub(super) struct CommentInfo {
 pub(super) struct Comments {
     leading: HashMap<u32, Vec<CommentInfo>>,
     trailing: HashMap<u32, Vec<CommentInfo>>,
+    /// Comments on lines of their own between a token and the `;` that follows it.
+    before_semicolon: HashMap<u32, Vec<CommentInfo>>,
 }
 
 impl Comments {
@@ -52,8 +54,8 @@ impl Comments {
                 if let Some(comment) = pending_leading.last_mut() {
                     comment.ends_line = true;
                     newlines_after_comment += 1;
-                    // A file header or section title stays set off from what it introduces.
-                    comment.blank_after = newlines_after_comment > 1 && last_significant.is_none();
+                    // A header or section title stays set off from what it introduces.
+                    comment.blank_after = newlines_after_comment > 1;
                 }
                 newline_since = true;
                 continue;
@@ -79,8 +81,9 @@ impl Comments {
                 // the bracket, and move again on the next run.
                 let opens = |kind| matches!(kind, Some(L_PAREN | L_BRACKET | L_BRACE));
                 let inside = opens(previous) || (previous == Some(COMMA) && opens(anchor_kind));
-                let labels =
-                    previous == Some(COMMA) && kind != COMMENT && precedes_code_on_line(&token);
+                let labels = matches!(previous, Some(COMMA | SEMICOLON))
+                    && kind != COMMENT
+                    && precedes_code_on_line(&token);
                 if inside || labels {
                     // A `--` comment moves to a line of its own.
                     info.same_line &= kind != COMMENT;
@@ -112,6 +115,22 @@ impl Comments {
                 previous = Some(COMMA);
                 newline_since = false;
                 continue;
+            }
+            // Inside a block the `;` is synthesized too, so a comment written after one stays with
+            // the statement before it. Comments on their own lines before it are written above it.
+            if kind == SEMICOLON {
+                if let Some(anchor) = last_significant {
+                    if !pending_leading.is_empty() {
+                        comments
+                            .before_semicolon
+                            .entry(anchor)
+                            .or_default()
+                            .append(&mut pending_leading);
+                    }
+                    previous = Some(SEMICOLON);
+                    newline_since = false;
+                    continue;
+                }
             }
             // Closing delimiters are often re-synthesized by structural list formatters. A comment
             // immediately before one would otherwise attach to a token that is never emitted and
@@ -156,7 +175,19 @@ impl Comments {
     }
 
     pub(super) fn all_placed(&self) -> bool {
-        self.leading.is_empty() && self.trailing.is_empty()
+        self.leading.is_empty() && self.trailing.is_empty() && self.before_semicolon.is_empty()
+    }
+
+    pub(super) fn take_before_semicolon(&mut self, token: &SyntaxToken) -> Vec<CommentInfo> {
+        self.before_semicolon
+            .remove(&offset(token))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn put_leading(&mut self, token: &SyntaxToken, comments: Vec<CommentInfo>) {
+        if !comments.is_empty() {
+            self.leading.insert(offset(token), comments);
+        }
     }
 
     pub(super) fn take_leading(&mut self, token: &SyntaxToken) -> Vec<CommentInfo> {
