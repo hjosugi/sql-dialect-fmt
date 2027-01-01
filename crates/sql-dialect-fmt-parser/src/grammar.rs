@@ -142,6 +142,11 @@ fn option_value(p: &mut Parser) {
 }
 
 fn column_list(p: &mut Parser) {
+    // `JOIN ... USING` reaches here before the `(` has been checked.
+    if !p.at(L_PAREN) {
+        p.error("expected '('");
+        return;
+    }
     let m = p.start();
     p.bump(L_PAREN);
     if p.at_name() {

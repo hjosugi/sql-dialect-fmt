@@ -146,9 +146,14 @@ fn lower_source_impl(
                 }
             }
         }
-        for comment in comments.carried.drain(..) {
-            parts.push(comment);
-            parts.push(hard_line());
+        if !comments.carried.is_empty() {
+            for comment in comments.carried.drain(..) {
+                parts.push(comment);
+                parts.push(hard_line());
+            }
+            if follows_blank_line_after_comment(&stmt) {
+                parts.push(hard_line());
+            }
         }
         let statement_bodies = prepared_routine_bodies
             .as_mut()
@@ -269,6 +274,26 @@ fn is_template(root: &SyntaxNode) -> bool {
 /// A `{% … %}` or `{{ … }}` tag.
 pub(crate) fn is_template_token(kind: SyntaxKind, text: &str) -> bool {
     kind == TEMPLATE_TAG || (kind == PLACEHOLDER && text.starts_with("{{"))
+}
+
+/// Whether the author left a blank line between the comments above `stmt` and its first word: a
+/// file header or section title stays set off from what it introduces.
+fn follows_blank_line_after_comment(stmt: &SyntaxNode) -> bool {
+    let first = stmt
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| !token.kind().is_trivia());
+    let mut newlines = 0;
+    let mut previous = first.and_then(|token| token.prev_token());
+    while let Some(token) = previous {
+        match token.kind() {
+            WHITESPACE => {}
+            NEWLINE => newlines += 1,
+            kind => return kind.is_comment() && newlines > 1,
+        }
+        previous = token.prev_token();
+    }
+    false
 }
 
 fn statement_has_leading_blank_line(stmt: &SyntaxNode) -> bool {
@@ -429,6 +454,9 @@ impl Lowerer {
         for comment in self.comments.take_leading(&token) {
             parts.push(text(comment.text));
             parts.push(hard_line());
+            if comment.blank_after {
+                parts.push(hard_line());
+            }
         }
         concat(parts)
     }
@@ -475,6 +503,9 @@ impl Lowerer {
             } else {
                 space()
             });
+            if comment.blank_after {
+                parts.push(hard_line());
+            }
         }
         // After a leading comment the token begins a fresh line, so it takes no leading space.
         // Code after a block comment is spaced off it, or a second pass would read the comment as
@@ -528,6 +559,9 @@ impl Lowerer {
         for comment in self.comments.take_leading(&first) {
             parts.push(text(comment.text));
             parts.push(hard_line());
+            if comment.blank_after {
+                parts.push(hard_line());
+            }
         }
         let start = first.text_range().start() - node.text_range().start();
         let mut source = node.text().to_string().split_off(usize::from(start));
@@ -740,8 +774,12 @@ fn trimmed_text(node: &SyntaxNode) -> Doc {
     let taken: usize = node
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .take_while(|token| token.kind().is_trivia() && token.kind() != NEWLINE)
-        .filter(|token| !token.kind().is_comment() || follows_code_on_line(token))
+        // Stop at the first comment that stays with this statement.
+        .take_while(|token| {
+            token.kind().is_trivia()
+                && token.kind() != NEWLINE
+                && (!token.kind().is_comment() || follows_code_on_line(token))
+        })
         .map(|token| token.text().len())
         .sum();
     let mut s = node.text().to_string();

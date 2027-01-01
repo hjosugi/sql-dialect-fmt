@@ -174,3 +174,28 @@ fn snowflake_scripting_into_and_bind_variables_are_formatted() {
          FETCH c INTO :a, :b;\n  RETURN :total;\nEND;\n"
     );
 }
+
+#[test]
+fn a_header_comment_stays_set_off_and_snowsql_lines_stay_as_written() {
+    let source = "-- header\n\nuse database db;\n";
+    assert_eq!(stable(source), "-- header\n\nUSE DATABASE db;\n");
+    let script = "!set variable_substitution=true\n!define db=analytics\n\n\
+                  use database &db;\nselect a from &{db}.raw_&env.orders;\n!quit\n";
+    assert_eq!(
+        stable(script),
+        "!set variable_substitution=true\n!define db=analytics\n\n\
+         USE DATABASE &db;\nSELECT\n  a\nFROM &{db}.raw_&env.orders;\n!quit\n"
+    );
+}
+
+#[test]
+fn incomplete_input_neither_panics_nor_loses_a_leading_comment() {
+    for dialect in [Dialect::Snowflake, Dialect::PlSql, Dialect::TiDb] {
+        let options = FormatOptions::default().with_dialect(dialect);
+        let join = "select a from t join u using\n";
+        assert_eq!(format(join, &options), join);
+        let indented = "         /* b */         m.region = region\n          -- note\n        OR m.region = '*'\n";
+        let out = format(indented, &options);
+        assert!(out.contains("/* b */"), "{dialect:?}: {out:?}");
+    }
+}

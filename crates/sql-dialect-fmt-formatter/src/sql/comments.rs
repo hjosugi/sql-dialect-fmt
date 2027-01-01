@@ -17,6 +17,8 @@ pub(super) struct CommentInfo {
     pub(super) same_line: bool,
     /// Whether the line ends right after the comment.
     pub(super) ends_line: bool,
+    /// Whether the author left a blank line after it, above the statement's first word.
+    pub(super) blank_after: bool,
 }
 
 /// Comments of one statement, keyed by the start offset of the significant token they attach to.
@@ -38,6 +40,7 @@ impl Comments {
                                       // The kind of the last code token, commas included.
         let mut previous = None;
         let mut pending_leading: Vec<CommentInfo> = Vec::new();
+        let mut newlines_after_comment = 0;
 
         for token in stmt
             .descendants_with_tokens()
@@ -47,6 +50,9 @@ impl Comments {
             if kind == NEWLINE {
                 if let Some(comment) = pending_leading.last_mut() {
                     comment.ends_line = true;
+                    newlines_after_comment += 1;
+                    // A file header or section title stays set off from what it introduces.
+                    comment.blank_after = newlines_after_comment > 1 && last_significant.is_none();
                 }
                 newline_since = true;
                 continue;
@@ -55,11 +61,13 @@ impl Comments {
                 continue;
             }
             if kind.is_comment() {
+                newlines_after_comment = 0;
                 let mut info = CommentInfo {
                     text: token.text().trim_end().to_string(),
                     is_line: kind == COMMENT,
                     same_line: !newline_since,
                     ends_line: kind == COMMENT,
+                    blank_after: false,
                 };
                 // Written after the previous statement on its line: emitted there, not here.
                 if last_significant.is_none() && follows_code_on_line(&token) {
@@ -190,6 +198,7 @@ pub(super) fn after_code(stmt: &SyntaxNode) -> Vec<CommentInfo> {
                 is_line: kind == COMMENT,
                 same_line: follows_code_on_line(&token),
                 ends_line: true,
+                blank_after: false,
             });
         } else if !kind.is_trivia() {
             after.clear();

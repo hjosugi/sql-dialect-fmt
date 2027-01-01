@@ -4,6 +4,8 @@
 //! language-specific formatters for the body token, always returning `None` when a body cannot be
 //! formatted safely so the caller can keep the original token verbatim.
 
+use crate::output::OutputGuard;
+
 #[cfg(feature = "embedded-javascript")]
 use biome_formatter::{IndentStyle, IndentWidth, LineWidth};
 #[cfg(feature = "embedded-javascript")]
@@ -555,11 +557,14 @@ fn format_embedded_sql_body_token(text: &str, ctx: Ctx) -> Option<String> {
         return None;
     }
 
+    let mut guard = OutputGuard::from_lexed(&lexed);
     let parse = sql_dialect_fmt_parser::parse_lexed(source, ctx.dialect, lexed);
     if !parse.errors().is_empty() {
         return None;
     }
-    let doc = lower_source(&parse.syntax(), ctx, false);
+    let root = parse.syntax();
+    guard.record_text_rewrite_permissions(&root, token_text_may_be_reformatted);
+    let doc = lower_source(&root, ctx, false);
     let formatted = print(
         &doc,
         &PrintOptions {
@@ -568,7 +573,8 @@ fn format_embedded_sql_body_token(text: &str, ctx: Ctx) -> Option<String> {
             use_tabs: ctx.use_tabs,
         },
     );
-    if formatted.is_empty() {
+    // A body gets the same check as a file: no token or `;` of it may be lost or invented.
+    if formatted.is_empty() || !guard.accepts(&formatted, ctx.dialect, ctx.param_types, &[]) {
         None
     } else {
         let formatted = formatted.trim_end();
