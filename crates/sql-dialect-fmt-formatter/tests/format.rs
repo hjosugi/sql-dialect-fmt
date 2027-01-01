@@ -352,7 +352,8 @@ fn comment_before_synthesized_closing_paren_does_not_force_verbatim() {
     insta::assert_snapshot!(fmt("select f(\n a\n -- why\n) from t"), @"
     SELECT
         f(
-            a -- why
+            a
+            -- why
         )
     FROM t;
     ");
@@ -1988,4 +1989,15 @@ fn jinja_control_tags_are_statement_boundaries() {
     // A template is left unterminated: a dbt model ending in `;` no longer runs.
     assert_eq!(once, "{% if x %}\nSELECT\n  a\nFROM t\n{% endif %}\n");
     assert_eq!(format(&once, &options), once);
+}
+
+#[test]
+fn empty_lines_inside_a_statement_stay() {
+    let source = "with a as (\n\n  select 1\n\n-- next\n), b as (select 2)\n\nselect\n\n  x,\n\n\n  y,\n  -- money\n  z\nfrom b\n\nwhere x = 1\n\nand y = 2 and z = 3\n\nunion all\n\nselect f(\n\n  a,\n\n  b\n  -- , c\n\n);\n";
+    let formatted = fmt(source);
+    assert_eq!(
+        formatted,
+        "WITH a AS (\n    SELECT 1\n\n    -- next\n),\nb AS (SELECT 2)\n\nSELECT\n    x,\n\n    y,\n    -- money\n    z\nFROM b\n\nWHERE x = 1\n\n    AND y = 2\n    AND z = 3\n\nUNION ALL\n\nSELECT\n    f(\n        a,\n\n        b\n        -- , c\n    );\n"
+    );
+    assert_eq!(fmt(&formatted), formatted);
 }

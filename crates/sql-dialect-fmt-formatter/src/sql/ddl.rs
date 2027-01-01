@@ -388,8 +388,9 @@ impl Lowerer {
     pub(super) fn lower_column_def_list(&mut self, node: &SyntaxNode) -> Doc {
         let trailing = paren_list_has_trailing_comma(node);
         let defs = self.lower_items(node.children().filter(|n| n.kind() == COLUMN_DEF));
+        let tail = self.lines_above_closer(node, R_PAREN);
         self.resume_after(R_PAREN);
-        bracketed(empty(), defs, trailing, None, self.ctx.comma_style)
+        bracketed(empty(), defs, trailing, None, self.ctx.comma_style, tail)
     }
 
     /// Lower a COPY `COPY_OPTION` or object-DDL `OBJECT_PROPERTY` node, up-casing the recognized

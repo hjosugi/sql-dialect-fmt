@@ -317,11 +317,22 @@ impl Lowerer {
     pub(super) fn lower_query_block(&mut self, inner: Option<SyntaxNode>) -> Doc {
         let open_sep = self.sep_before(L_PAREN);
         self.reset();
+        let closer = inner
+            .as_ref()
+            .and_then(|query| query.last_token())
+            .and_then(|last| {
+                std::iter::successors(last.next_token(), |token| token.next_token())
+                    .find(|token| !token.kind().is_trivia())
+            })
+            .filter(|token| token.kind() == R_PAREN);
         let body = inner.map(|n| self.lower_query(&n)).unwrap_or_else(empty);
+        let tail = closer
+            .map(|closer| self.closing_lines(&closer))
+            .unwrap_or_default();
         self.resume_after(R_PAREN);
         let content = concat(vec![
             text("("),
-            indent(concat(vec![soft_line(), body])),
+            indent(concat(vec![soft_line(), body, concat(tail)])),
             soft_line(),
             text(")"),
         ]);

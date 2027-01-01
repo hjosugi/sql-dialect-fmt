@@ -170,8 +170,13 @@ impl Comments {
             // Closing delimiters are often re-synthesized by structural list formatters. A comment
             // immediately before one would otherwise attach to a token that is never emitted and
             // force verbatim fallback for the whole statement. Keep that trailing-list comment on
-            // the previous real token instead.
-            if matches!(kind, R_PAREN | R_BRACKET | R_BRACE) && !pending_leading.is_empty() {
+            // the previous real token instead. Comments on lines of their own stay with the
+            // bracket at first, for the layouts that write them above it.
+            if matches!(kind, R_PAREN | R_BRACKET | R_BRACE)
+                && !pending_leading.is_empty()
+                && (anchors == Anchors::Words
+                    || pending_leading.iter().any(|comment| comment.same_line))
+            {
                 if let Some(anchor) = last_significant {
                     comments
                         .trailing

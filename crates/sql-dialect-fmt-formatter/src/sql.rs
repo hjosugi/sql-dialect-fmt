@@ -17,8 +17,8 @@ use sql_dialect_fmt_syntax::{Dialect, SyntaxElement, SyntaxKind, SyntaxNode, Syn
 use SyntaxKind::*;
 
 use crate::doc::{
-    break_parent, comment_suffix, concat, empty, fresh_line, hard_line, indent, soft_space,
-    source_code_slice, space, text, Doc,
+    break_parent, comment_suffix, concat, empty, empty_line_if_starting_one, fresh_line, hard_line,
+    indent, soft_space, source_code_slice, space, text, Doc,
 };
 use crate::{kept, CommaStyle, KeywordCase, LogicalOperatorNewline, SelectItemLayout};
 
@@ -358,6 +358,49 @@ fn follows_blank_line_after_comment(stmt: &SyntaxNode) -> bool {
     false
 }
 
+/// Whether the empty line in front of `token` is one to keep inside a statement: between items and
+/// clauses, not where a statement, a bracket, or a list begins.
+fn keeps_empty_line_before(token: &SyntaxToken, comma_style: CommaStyle) -> bool {
+    if matches!(
+        token.kind(),
+        R_PAREN | R_BRACKET | R_BRACE | COMMA | SEMICOLON | DOT
+    ) {
+        return false;
+    }
+    let previous = std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .find(|previous| !previous.kind().is_trivia());
+    let opens = previous.is_none_or(|previous| {
+        // A leading comma starts the line, so the empty line goes in front of it instead.
+        (previous.kind() == COMMA && comma_style == CommaStyle::Leading)
+            || matches!(
+                previous.kind(),
+                SEMICOLON
+                    | L_PAREN
+                    | L_BRACKET
+                    | L_BRACE
+                    | SELECT_KW
+                    | DISTINCT_KW
+                    | BY_KW
+                    | WHERE_KW
+                    | ON_KW
+                    | HAVING_KW
+                    | QUALIFY_KW
+                    | SET_KW
+                    | VALUES_KW
+                    | CASE_KW
+                    | THEN_KW
+                    | ELSE_KW
+                    | BEGIN_KW
+                    | DECLARE_KW
+                    | LOOP_KW
+                    | REPEAT_KW
+                    | DO_KW
+                    | TEMPLATE_TAG
+            )
+    });
+    !opens && blank_line_before(token)
+}
+
 /// Whether an empty line sets `token`, or the comments on their own lines in front of it, off
 /// from the code before.
 fn blank_line_before(token: &SyntaxToken) -> bool {
@@ -563,18 +606,37 @@ impl Lowerer {
     /// The comments written on their own lines before a keyword that closes a body: they belong to
     /// the body, so they are indented with it.
     fn closing_comments(&mut self, closer: &SyntaxToken) -> Doc {
+        indent(concat(self.closing_lines(closer)))
+    }
+
+    /// The [`Self::closing_lines`] above the bracket of kind `close` that ends `node`.
+    fn lines_above_closer(&mut self, node: &SyntaxNode, close: SyntaxKind) -> Vec<Doc> {
+        node.children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == close)
+            .last()
+            .map(|closer| self.closing_lines(&closer))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::closing_comments`] for a caller that is at the body's indentation already.
+    fn closing_lines(&mut self, closer: &SyntaxToken) -> Vec<Doc> {
         let comments = self.comments.take_leading(closer);
         // One written after code, or in front of the keyword on its line, stays there.
         if comments.first().is_some_and(|comment| comment.same_line)
             || comments.last().is_some_and(|comment| !comment.ends_line)
         {
             self.comments.put_leading(closer, comments);
-            return empty();
+            return Vec::new();
         }
         let mut parts = Vec::new();
         // Comments that shared a line still do, and empty lines between them stay.
         let mut ended = true;
-        let mut blank = blank_line_before(closer);
+        // No empty line right after an opening bracket, as in `f(` with only a comment inside.
+        let after_opener = std::iter::successors(closer.prev_token(), SyntaxToken::prev_token)
+            .find(|token| !token.kind().is_trivia())
+            .is_some_and(|token| matches!(token.kind(), L_PAREN | L_BRACKET | L_BRACE));
+        let mut blank = !after_opener && blank_line_before(closer);
         for comment in comments {
             if ended {
                 parts.push(hard_line());
@@ -588,7 +650,7 @@ impl Lowerer {
             blank = comment.blank_after;
             parts.push(text(comment.text));
         }
-        indent(concat(parts))
+        parts
     }
 
     /// The separator (a space or nothing) that belongs before a token of kind `cur`.
@@ -702,6 +764,9 @@ impl Lowerer {
             token.kind(),
             COMMA | SEMICOLON | R_PAREN | R_BRACKET | R_BRACE | DOT
         );
+        if keeps_empty_line_before(token, self.ctx.comma_style) {
+            parts.push(empty_line_if_starting_one());
+        }
         let mut comments = leading.into_iter().peekable();
         while let Some(comment) = comments.next() {
             parts.push(soft_space());
