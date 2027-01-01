@@ -406,7 +406,7 @@ fn run_stdin(args: &Args) -> Result<ExitCode, String> {
         matchers.iter().map(|m| m as _).collect();
     let formatted =
         format_decoded_with_diagnostics(&decoded, &options, &extras.params, &placeholders);
-    for message in problem_messages(&decoded, &formatted, stdin_path) {
+    for message in problem_messages(&decoded, &formatted, stdin_path, options.dialect) {
         eprintln!("{message}");
     }
 
@@ -582,7 +582,7 @@ fn process_file(
         matchers.iter().map(|m| m as _).collect();
     let formatted =
         format_decoded_with_diagnostics(&decoded, &options, &extras.params, &placeholders);
-    let messages = problem_messages(&decoded, &formatted, Some(file));
+    let messages = problem_messages(&decoded, &formatted, Some(file), options.dialect);
     let changed = formatted.bytes != source;
     let mut written = false;
 
@@ -755,6 +755,7 @@ fn problem_messages(
     decoded: &DecodedText,
     formatted: &FormattedBytes,
     file: Option<&Path>,
+    dialect: Dialect,
 ) -> Vec<String> {
     let where_ = match file {
         Some(path) => path.display().to_string(),
@@ -773,7 +774,8 @@ fn problem_messages(
         .collect();
     if !messages.is_empty() {
         messages.push(format!(
-            "sql-dialect-fmt: {where_} was not formatted. To format the rest of it, put the statement between `-- fmt: off` and `-- fmt: on` lines."
+            "sql-dialect-fmt: {where_} was not formatted. It was read as the `{}` dialect; if it is another, set --dialect or `dialect` in sql-dialect-fmt.toml. To format around a statement, put it between `-- fmt: off` and `-- fmt: on` lines.",
+            dialect.canonical_name()
         ));
     }
     if let Some(text) = decoded.as_str() {
