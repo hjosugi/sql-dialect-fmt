@@ -8,11 +8,18 @@ touches every row.
 
 - Never cuts a statement in two, and never moves a comment off its line or repeats it. No `;` is
   added between statements, to SQL function bodies, or to dbt/Jinja templates.
+- Keeps the empty lines inside a statement, moves a multi-line comment as a whole, keeps a short
+  `GRANT` on one line, and accepts `-- fmt: off` inside a statement.
+- Reads more Snowflake syntax that used to leave the whole file unformatted, such as
+  `ORDER BY ALL`, `EXPLAIN`, `PIVOT ... ANY` and `FOR UPDATE`.
 - The nearest `sql-dialect-fmt.toml` decides the style, as on the command line, including
   `exclude`. The extension's formatting settings are ignored under it, and
   `sqlDialectFmt.useEditorIndentation` is now off by default.
-- What is left as written is underlined with the reason and listed in **Problems**. **Format
-  Selection** reformats whole statements.
+- What is left as written is underlined with the reason and listed in **Problems** until it is
+  fixed. A mistake in `sql-dialect-fmt.toml` is marked in that file. **Format Selection**
+  reformats whole statements.
+- "Open Formatter Settings" opens the project file when it decides the style. The commands are
+  under **Snowflake SQL**, and the built-in `SQL` language mode can be formatted too.
 - Long routine headers and option lists break one per line, and comments stay put around `AND`,
   blocks, brackets and leading commas.
 - `SELECT ... INTO` in Snowflake Scripting, `!set` and `&variable` in SnowSQL scripts, and

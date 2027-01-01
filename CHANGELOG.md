@@ -25,6 +25,26 @@ The published crates share a single workspace version (see `RELEASING.md`).
   statement unformatted.
 - Leading commas: `CASE`, `MERGE ... SET`, and other items that span lines stay aligned.
 - A blank line after a header or section comment survives.
+- Empty lines inside a statement are no longer removed: between list items, conditions and
+  clauses, and above closing brackets, they stay (collapsed to one).
+- A multi-line `/* */` comment moves as a whole instead of only its first line.
+- Comments on their own lines above a closing bracket stay there.
+- `-- fmt: off` inside a statement, such as inside a CTE, no longer refuses the whole file: the
+  statement is kept as written and the others are formatted.
+- `--check` and `--write` exit `2` when a syntax error keeps a file from being formatted, as the
+  help said. They exited `0`, so CI and pre-commit passed such files without showing the message.
+- Snowflake statements that left whole files unformatted are read: `ORDER BY ALL`, `UNSET`,
+  `EXPLAIN`, `EXECUTE TASK` / `ALERT` / `NOTEBOOK` / `JOB SERVICE`, `EXECUTE IMMEDIATE FROM`,
+  staged-file column positions (`t.$1`), `PIVOT ... IN (ANY | subquery)`,
+  `UNPIVOT INCLUDE NULLS`, `FOR UPDATE`, `SEMANTIC_VIEW(...)`, `EXTRACT` / `SUBSTRING` / `TRIM` /
+  `OVERLAY` / `POSITION` keyword arguments, lambdas (typed ones too), `MERGE ... ALL BY NAME`,
+  view column comments and policies, `ls` / `rm`, and anonymous procedures. `CREATE ALERT`,
+  `CLONE ... AT`, `FROM SHARE` and `DATABASE ROLE` are no longer split into one word per line.
+- VS Code: warnings stay until what they are about is fixed. Formatting, or any keystroke, removed
+  them all.
+- VS Code: an unquoted `file://` path is no longer coloured as a comment.
+- Language server: what was left as written is a warning in the file, not only a line in the
+  output channel; `$$` bodies keep the editor's colours; a keyword is no longer offered twice.
 - `JOIN ... USING` without `(` no longer panics the parser.
 - `RETURN :x` and `INTO :x` keep the space before the bind variable.
 - VS Code: selections are formatted as whole statements, parsed with the whole document.
@@ -54,6 +74,16 @@ The published crates share a single workspace version (see `RELEASING.md`).
 
 ### Changed
 
+- A `GRANT` or `REVOKE` that fits on one line stays on one.
+- A directory stands for its `*.sql`, `*.snowsql` and `*.sfsql` files, in the CLI, the GitHub
+  action and the pre-commit hooks.
+- The message for a file that cannot be parsed names the dialect it was read as.
+- VS Code: the built-in `SQL` language mode can be formatted; the commands are listed under
+  **Snowflake SQL**; "Open Formatter Settings" opens `sql-dialect-fmt.toml` when it decides the
+  style; every SQL language mode indents by two while typing.
+- Language server: the outline names queries by what they read, and lint messages name the
+  setting that turns the rule off.
+- The formatter crate's `Doc` is `#[non_exhaustive]` and has new variants.
 - `editor.tabSize` no longer overrides the project file or `sqlDialectFmt.indentWidth` unless
   `sqlDialectFmt.useEditorIndentation` is turned on (it is now off by default). The language server
   does the same for clients that do not say.
