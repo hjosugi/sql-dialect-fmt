@@ -448,7 +448,7 @@ fn hover_document_symbols_and_semantic_tokens_answer_over_stdio() {
     assert_eq!(symbols.as_array().map(Vec::len), Some(2));
     assert_eq!(symbols[0]["name"], "CREATE TABLE db.t");
     assert_eq!(symbols[0]["kind"], 23); // Struct
-    assert_eq!(symbols[1]["name"], "SELECT");
+    assert_eq!(symbols[1]["name"], "SELECT FROM db.t");
     assert_eq!(symbols[1]["kind"], 12); // Function
 
     // Full semantic tokens: the first token is the CREATE keyword with the defaultLibrary

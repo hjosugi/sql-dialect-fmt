@@ -267,6 +267,9 @@ pub fn diagnostics_with_lint_options(
     // One mistake tends to raise several errors; the first on a line says enough.
     let mut line = None;
     diagnostics.retain(|diagnostic| line.replace(diagnostic.range.start.line) != line);
+    if diagnostics.is_empty() && text.len() <= KEPT_NOTES_MAX_BYTES {
+        diagnostics.extend(kept_diagnostics(text, options, &index, encoding));
+    }
     diagnostics.extend(lint::diagnostics_with_encoding(
         text,
         options.dialect,
@@ -275,6 +278,39 @@ pub fn diagnostics_with_lint_options(
         encoding,
     ));
     diagnostics
+}
+
+/// Finding what the formatter leaves as written means formatting the document, on every change.
+const KEPT_NOTES_MAX_BYTES: usize = 200_000;
+
+/// A warning on each part the formatter leaves as written although the file parses.
+fn kept_diagnostics(
+    text: &str,
+    options: &FormatOptions,
+    index: &LineIndex<'_>,
+    encoding: PositionEncoding,
+) -> Vec<Diagnostic> {
+    let (_, kept) = format_reporting(text, options, &[]);
+    kept.into_iter()
+        .map(|kept| {
+            let line = &text[kept.range.start..];
+            let end = kept.range.start + line.find(['\r', '\n']).unwrap_or(line.len());
+            let mut message = kept.reason;
+            if let Some(first) = message.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Diagnostic {
+                range: Range::new(
+                    lsp_position(index, kept.range.start, encoding),
+                    lsp_position(index, end, encoding),
+                ),
+                severity: Some(DiagnosticSeverity::WARNING),
+                source: Some("sql-dialect-fmt".to_string()),
+                message,
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// Hover information for `textDocument/hover`: the keyword/type/symbol description at `position`,
@@ -426,8 +462,14 @@ fn statement_symbol_name(kind: SyntaxKind, tokens: &[SymbolToken]) -> String {
     }
 
     match kind {
-        SyntaxKind::SELECT_STMT => "SELECT".to_string(),
-        SyntaxKind::WITH_QUERY => "WITH".to_string(),
+        SyntaxKind::SELECT_STMT => match main_source(tokens) {
+            Some(source) => format!("SELECT FROM {source}"),
+            None => "SELECT".to_string(),
+        },
+        SyntaxKind::WITH_QUERY => match main_source(tokens) {
+            Some(source) => format!("WITH … FROM {source}"),
+            None => "WITH".to_string(),
+        },
         SyntaxKind::INSERT_STMT => statement_words_until(tokens, 4, &["VALUES", "SELECT"]),
         SyntaxKind::UPDATE_STMT => statement_words_until(tokens, 3, &["SET"]),
         SyntaxKind::DELETE_STMT => statement_words_until(tokens, 4, &["WHERE", "USING"]),
@@ -439,6 +481,32 @@ fn statement_symbol_name(kind: SyntaxKind, tokens: &[SymbolToken]) -> String {
         SyntaxKind::SET_OP | SyntaxKind::FLOW_STMT => statement_words_until(tokens, 3, &[]),
         _ => statement_words_until(tokens, 4, &[";", "AS", "WHERE"]),
     }
+}
+
+/// The first table of the outermost `FROM`.
+fn main_source(tokens: &[SymbolToken]) -> Option<String> {
+    let mut depth = 0i32;
+    let mut after_from = tokens.iter().skip_while(|token| {
+        match token.kind {
+            SyntaxKind::L_PAREN => depth += 1,
+            SyntaxKind::R_PAREN => depth -= 1,
+            _ => {}
+        }
+        !(depth == 0 && word(token, "FROM"))
+    });
+    after_from.next()?;
+    let mut name = String::new();
+    for token in after_from {
+        let part = match name.chars().last() {
+            None | Some('.') => symbol_word(token),
+            _ => token.kind == SyntaxKind::DOT,
+        };
+        if !part {
+            break;
+        }
+        name.push_str(&token.text);
+    }
+    (!name.is_empty()).then_some(name)
 }
 
 fn statement_symbol_kind(kind: SyntaxKind, tokens: &[SymbolToken]) -> SymbolKind {
@@ -675,7 +743,10 @@ pub fn completion_items_at(
     for token in sql_dialect_fmt_lexer::tokenize_for_dialect(text, dialect).tokens {
         let end = start + token.text.len();
         // Not the word under the cursor: it is what is being typed.
-        if token.kind == SyntaxKind::IDENT && !(start..=end).contains(&offset) {
+        if token.kind == SyntaxKind::IDENT
+            && !(start..=end).contains(&offset)
+            && !is_builtin_word(token.text)
+        {
             names.insert(token.text);
         }
         start = end;
@@ -709,6 +780,14 @@ pub fn completion_items_at(
         item
     }));
     items
+}
+
+/// Whether `word` is offered as a keyword or type already.
+fn is_builtin_word(word: &str) -> bool {
+    keyword_texts()
+        .map(str::to_string)
+        .chain(BUILTIN_TYPE_WORDS.iter().map(|label| label.to_string()))
+        .any(|builtin| builtin.eq_ignore_ascii_case(word))
 }
 
 fn type_documentation(label: &str) -> &'static str {
@@ -907,7 +986,8 @@ pub fn semantic_tokens_with_dialect(
             sql_dialect_fmt_highlight::semantic_tokens_lsp_utf8_for_dialect(text, dialect)
         }
     };
-    raw.into_iter()
+    let tokens = raw
+        .into_iter()
         .map(
             |[delta_line, delta_start, length, token_type, token_modifiers_bitset]| SemanticToken {
                 delta_line,
@@ -917,6 +997,64 @@ pub fn semantic_tokens_with_dialect(
                 token_modifiers_bitset,
             },
         )
+        .collect::<Vec<_>>();
+    // A `$$` routine body coloured as one string would hide the highlighting its editor gives the
+    // language inside it.
+    let index = LineIndex::new(text);
+    let bodies: Vec<_> = semantic::detect_injections_for_dialect(text, dialect)
+        .into_iter()
+        .map(|injection| {
+            (
+                lsp_position(&index, injection.range.start, encoding),
+                lsp_position(&index, injection.range.end, encoding),
+            )
+        })
+        .collect();
+    if bodies.is_empty() {
+        return tokens;
+    }
+    filter_semantic_tokens(tokens, |token| {
+        let start = Position::new(token.line, token.start);
+        !bodies
+            .iter()
+            .any(|&(from, to)| !position_lt(start, from) && position_lt(start, to))
+    })
+}
+
+/// The tokens `keep` accepts, delta-encoded again.
+fn filter_semantic_tokens(
+    tokens: Vec<SemanticToken>,
+    keep: impl Fn(&AbsoluteSemanticToken) -> bool,
+) -> Vec<SemanticToken> {
+    let mut line = 0u32;
+    let mut start = 0u32;
+    let mut previous: Option<(u32, u32)> = None;
+    tokens
+        .into_iter()
+        .filter_map(|token| {
+            line += token.delta_line;
+            start = if token.delta_line == 0 {
+                start + token.delta_start
+            } else {
+                token.delta_start
+            };
+            let absolute = AbsoluteSemanticToken { line, start, token };
+            if !keep(&absolute) {
+                return None;
+            }
+            let delta_line = previous.map_or(line, |(line, _)| absolute.line - line);
+            let delta_start = if delta_line == 0 {
+                previous.map_or(start, |(_, start)| absolute.start - start)
+            } else {
+                absolute.start
+            };
+            previous = Some((absolute.line, absolute.start));
+            Some(SemanticToken {
+                delta_line,
+                delta_start,
+                ..absolute.token
+            })
+        })
         .collect()
 }
 
@@ -937,40 +1075,7 @@ pub fn semantic_tokens_range_with_dialect(
     encoding: PositionEncoding,
 ) -> Vec<SemanticToken> {
     let full = semantic_tokens_with_dialect(text, dialect, encoding);
-    let mut absolute = Vec::with_capacity(full.len());
-    let mut line = 0u32;
-    let mut start = 0u32;
-    for token in full {
-        line += token.delta_line;
-        start = if token.delta_line == 0 {
-            start + token.delta_start
-        } else {
-            token.delta_start
-        };
-        absolute.push(AbsoluteSemanticToken { line, start, token });
-    }
-
-    let mut previous: Option<(u32, u32)> = None;
-    absolute
-        .into_iter()
-        .filter(|token| semantic_token_intersects_range(token, range))
-        .map(|absolute| {
-            let delta_line = previous.map_or(absolute.line, |(line, _)| absolute.line - line);
-            let delta_start = if delta_line == 0 {
-                previous.map_or(absolute.start, |(_, start)| absolute.start - start)
-            } else {
-                absolute.start
-            };
-            previous = Some((absolute.line, absolute.start));
-            SemanticToken {
-                delta_line,
-                delta_start,
-                length: absolute.token.length,
-                token_type: absolute.token.token_type,
-                token_modifiers_bitset: absolute.token.token_modifiers_bitset,
-            }
-        })
-        .collect()
+    filter_semantic_tokens(full, |token| semantic_token_intersects_range(token, range))
 }
 
 #[derive(Clone, Debug)]
@@ -1403,8 +1508,61 @@ mod tests {
         assert_eq!(symbols[0].name, "CREATE TABLE db.t");
         assert_eq!(symbols[0].kind, SymbolKind::STRUCT);
         assert_eq!(symbols[0].selection_range.start, Position::new(0, 13));
-        assert_eq!(symbols[1].name, "SELECT");
+        assert_eq!(symbols[1].name, "SELECT FROM db.t");
         assert_eq!(symbols[1].kind, SymbolKind::FUNCTION);
+    }
+
+    #[test]
+    fn queries_are_named_by_what_they_read() {
+        let symbols = document_symbols(
+            "with a as (select x from inner_t) select * from (select 1) s, a;\nselect 1;\nwith b as (select 2) select * from \"S\".b;",
+            &FormatOptions::default(),
+        );
+        let names: Vec<_> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+        assert_eq!(names, ["WITH", "SELECT", "WITH … FROM \"S\".b"]);
+    }
+
+    #[test]
+    fn parts_left_as_written_are_warnings() {
+        let diags = diagnostics(
+            "select 1;\ncreate procedure p() returns int language sql as $$\nbegin\n  select max(a from t;\nend;\n$$;\n",
+        );
+        let kept = diags
+            .iter()
+            .find(|d| d.message.starts_with("Routine body left as written"))
+            .unwrap_or_else(|| panic!("{diags:?}"));
+        assert_eq!(kept.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(kept.range.start.line, 3);
+    }
+
+    #[test]
+    fn routine_bodies_are_left_to_the_editors_grammar() {
+        let text = "create procedure p() returns int language sql as $$\nbegin\n  return 1;\nend\n$$;\nselect $$plain$$;\n";
+        let mut line = 0;
+        let lines: Vec<u32> = semantic_tokens(text)
+            .iter()
+            .map(|token| {
+                line += token.delta_line;
+                line
+            })
+            .collect();
+        assert!(
+            !lines.iter().any(|line| (1..=3).contains(line)),
+            "{lines:?}"
+        );
+        assert!(lines.contains(&0) && lines.contains(&5), "{lines:?}");
+    }
+
+    #[test]
+    fn a_keyword_in_the_file_is_offered_once() {
+        let items = completion_items_at(
+            "select a from t;\nsel",
+            Position::new(1, 3),
+            PositionEncoding::Utf16,
+            Dialect::Snowflake,
+        );
+        let selects = items.iter().filter(|item| item.label == "select").count();
+        assert_eq!(selects, 1);
     }
 
     #[test]

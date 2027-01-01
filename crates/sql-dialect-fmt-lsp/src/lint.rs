@@ -21,6 +21,18 @@ pub fn diagnostic_lint_code(diagnostic: &Diagnostic) -> Option<LintCode> {
     }
 }
 
+fn setting_key(code: LintCode) -> &'static str {
+    match code {
+        LintCode::SelectWildcard => "selectWildcard",
+        LintCode::LargeInList => "largeInList",
+        LintCode::UnsupportedEmbeddedLanguage => "unsupportedEmbeddedLanguage",
+        LintCode::DeleteWithoutWhere => "deleteWithoutWhere",
+        LintCode::UpdateWithoutWhere => "updateWithoutWhere",
+        LintCode::CommaJoin => "commaJoin",
+        LintCode::OrderByOrdinal => "orderByOrdinal",
+    }
+}
+
 pub(crate) fn diagnostics_with_encoding(
     text: &str,
     dialect: Dialect,
@@ -49,7 +61,8 @@ pub(crate) fn diagnostics_with_encoding(
             }),
             code: Some(NumberOrString::String(finding.code.as_str().to_string())),
             source: Some("sql-dialect-fmt".to_string()),
-            message: finding.message,
+            // Name the setting that turns the rule off.
+            message: format!("{} (lint.{})", finding.message, setting_key(finding.code)),
             ..Default::default()
         })
         .collect()
