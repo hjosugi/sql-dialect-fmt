@@ -154,7 +154,7 @@ impl Comments {
             }
             // Inside a block the `;` is synthesized too, so comments written after one are kept
             // for it, and comments on their own lines before it are written above it.
-            if kind == SEMICOLON && last_significant.is_some() {
+            if ends_statement(&token) && last_significant.is_some() {
                 if !pending_leading.is_empty() {
                     comments
                         .before_semicolon
@@ -279,7 +279,16 @@ fn next_semicolon(comment: &SyntaxToken) -> Option<SyntaxToken> {
             !(matches!(token.kind(), WHITESPACE | NEWLINE)
                 || (!line && token.kind() == BLOCK_COMMENT))
         })
-        .filter(|token| token.kind() == SEMICOLON)
+        .filter(ends_statement)
+}
+
+/// Whether `token` is the `;` of a statement in a block or a `DECLARE`, which the layout writes
+/// itself. Any other `;` is written like any token.
+fn ends_statement(token: &SyntaxToken) -> bool {
+    token.kind() == SEMICOLON
+        && token
+            .parent()
+            .is_some_and(|parent| matches!(parent.kind(), STMT_LIST | DECLARE_SECTION))
 }
 
 /// Whether code follows `comment` on its source line.

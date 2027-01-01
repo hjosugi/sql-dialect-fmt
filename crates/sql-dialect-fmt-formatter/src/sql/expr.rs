@@ -384,6 +384,8 @@ impl Lowerer {
 
     pub(super) fn lower_item(&mut self, node: &SyntaxNode) -> ListItem {
         self.reset();
+        // The list's own separator or bracket stands between an earlier comment and this item.
+        self.after_block_comment = false;
         let above = self.take_comments_above(node);
         ListItem {
             above,

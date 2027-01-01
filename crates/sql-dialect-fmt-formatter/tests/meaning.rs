@@ -393,3 +393,24 @@ fn a_second_comment_with_no_room_by_the_semicolon_is_stable() {
         "BEGIN\n  RETURN 0; -- a\n/* b */\nEXCEPTION\n  WHEN other THEN\n    raise;\nEND;\n"
     );
 }
+
+#[test]
+fn a_comment_after_a_bracketed_list_item_stays_with_it() {
+    assert_eq!(
+        stable("insert into t values (1, 'a'), -- first\n (2, 'b');\n"),
+        "INSERT INTO t\nVALUES\n  (1, 'a'), -- first\n  (2, 'b');\n"
+    );
+    assert_eq!(
+        stable("select coalesce(a, 1), -- one\n b from t;\n"),
+        "SELECT\n  coalesce(a, 1), -- one\n  b\nFROM t;\n"
+    );
+}
+
+#[test]
+fn comments_that_started_a_line_are_not_glued_to_the_line_before() {
+    let out = stable("call p(a,\n /* b */ -- c\n d);\n");
+    assert!(
+        out.contains("\n/* b */ -- c\n") || out.contains("\n  /* b */ -- c\n"),
+        "{out}"
+    );
+}

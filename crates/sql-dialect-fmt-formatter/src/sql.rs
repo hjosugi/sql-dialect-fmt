@@ -675,11 +675,10 @@ impl Lowerer {
         let mut parts = Vec::new();
         parts.push(self.take_line_comment_break());
         let has_leading = !leading.is_empty();
-        // A comment written alone on its line keeps one, and never gets ahead of a comment still
-        // waiting for this line's end.
-        if leading
-            .first()
-            .is_some_and(|comment| !comment.same_line && comment.ends_line)
+        // Comments that started a line keep one, and never get ahead of a comment still waiting
+        // for this line's end.
+        if leading.first().is_some_and(|comment| !comment.same_line)
+            && leading.iter().any(|comment| comment.ends_line)
         {
             parts.push(break_parent());
             parts.push(fresh_line());
@@ -786,7 +785,14 @@ impl Lowerer {
         parts.push(text(
             source.split_off(usize::from(first.text_range().start() - from)),
         ));
-        for comment in self.comments.take_trailing(last) {
+        parts.extend(self.trailing_comments(last));
+        concat(parts)
+    }
+
+    /// The comments trailing `token`, for a layout that writes the token without [`Self::token`].
+    fn trailing_comments(&mut self, token: &SyntaxToken) -> Vec<Doc> {
+        let mut parts = Vec::new();
+        for comment in self.comments.take_trailing(token) {
             if comment.is_line {
                 parts.push(comment_suffix(concat(vec![space(), text(comment.text)])));
                 parts.push(break_parent());
@@ -797,7 +803,7 @@ impl Lowerer {
                 self.after_block_comment = true;
             }
         }
-        concat(parts)
+        parts
     }
 
     /// A keyword the formatter synthesizes (not present as its own token in the tree), cased per the
@@ -883,7 +889,17 @@ impl Lowerer {
             SET_CLAUSE | VALUES_CLAUSE => self.lower_keyword_item_list(node),
             _ => self.lower_children(node),
         };
-        concat(vec![pending_break, body])
+        let mut parts = vec![pending_break, body];
+        // A layout may write a node's closing bracket itself; what was written after it is
+        // placed here then.
+        // Walked from the end: every node is asked, so this must not scan its whole subtree.
+        let closer = std::iter::successors(node.last_token(), SyntaxToken::prev_token)
+            .find(|token| !token.kind().is_trivia())
+            .filter(|token| matches!(token.kind(), R_PAREN | R_BRACKET | R_BRACE));
+        if let Some(closer) = closer {
+            parts.extend(self.trailing_comments(&closer));
+        }
+        concat(parts)
     }
 
     /// The generic fallback: emit a node's significant tokens with spacing, recursing into child
