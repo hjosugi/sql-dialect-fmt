@@ -714,6 +714,47 @@ fn the_project_file_beats_the_tab_size_and_a_broken_one_is_reported() {
 }
 
 #[test]
+fn a_file_the_project_excludes_is_never_formatted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("sql-dialect-fmt.toml"),
+        "exclude = [\"vendor/**\", \"legacy\"]\n",
+    )
+    .expect("write config");
+    let (mut server, _) = Server::start(json!({}), json!({}));
+
+    for (name, formatted) in [
+        ("vendor/third_party.sql", false),
+        ("legacy/deep/users.sql", false),
+        ("models/users.sql", true),
+    ] {
+        let uri = file_uri(&dir.path().join(name));
+        did_open(&mut server, &uri, 1, "select a from t\n");
+        server.notification("textDocument/publishDiagnostics");
+        let document = json!({ "uri": uri });
+        let options = json!({ "tabSize": 4, "insertSpaces": true });
+        let whole = json!({ "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 15 } });
+        for (method, params) in [
+            (
+                "textDocument/formatting",
+                json!({ "textDocument": document, "options": options }),
+            ),
+            (
+                "textDocument/rangeFormatting",
+                json!({ "textDocument": document, "options": options, "range": whole }),
+            ),
+        ] {
+            let edits = server.request(method, params);
+            let changed = edits.as_array().is_some_and(|edits| !edits.is_empty());
+            assert_eq!(changed, formatted, "{method} {name}: {edits}");
+        }
+    }
+
+    server.shutdown();
+}
+
+#[test]
 fn messages_between_shutdown_and_exit_do_not_fail_the_server() {
     let (mut server, _) = Server::start(json!({}), json!({}));
     assert_eq!(server.request("shutdown", Value::Null), Value::Null);

@@ -14,6 +14,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use lsp_server::{
     Connection, ErrorCode, ExtractError, Message, Notification, Request, RequestId, Response,
 };
@@ -828,7 +829,50 @@ fn formatting_config_problem(request: &Request) -> Option<String> {
 
 fn config_problem(uri: &Uri) -> Option<String> {
     let config_path = sql_dialect_fmt_config::discover(&uri_to_path(uri)?)?;
-    Config::load(&config_path).err()
+    match Config::load(&config_path) {
+        Ok(config) => exclusions(&config.exclude).err(),
+        Err(error) => Some(error),
+    }
+}
+
+fn exclusions(patterns: &[String]) -> Result<GlobSet, String> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        builder.add(
+            Glob::new(pattern)
+                .map_err(|err| format!("invalid exclude pattern {pattern:?}: {err}"))?,
+        );
+    }
+    builder
+        .build()
+        .map_err(|err| format!("invalid exclude patterns: {err}"))
+}
+
+/// Whether the project's `exclude` covers `uri`, read as the command line walks that directory: a
+/// matching directory takes everything under it.
+fn is_excluded(uri: &Uri) -> bool {
+    let Some(path) = uri_to_path(uri) else {
+        return false;
+    };
+    let Some(config_path) = sql_dialect_fmt_config::discover(&path) else {
+        return false;
+    };
+    let (Ok(config), Some(root)) = (Config::load(&config_path), config_path.parent()) else {
+        return false;
+    };
+    let (Ok(set), Ok(relative)) = (exclusions(&config.exclude), path.strip_prefix(root)) else {
+        return false;
+    };
+    let mut prefix = PathBuf::new();
+    relative.components().any(|part| {
+        prefix.push(part);
+        set.is_match(&prefix)
+    })
+}
+
+/// Whether formatting must not touch `uri`.
+fn leave_alone(uri: &Uri) -> bool {
+    config_problem(uri).is_some() || is_excluded(uri)
 }
 
 fn formatting(
@@ -839,7 +883,7 @@ fn formatting(
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
     };
-    if config_problem(&params.text_document.uri).is_some() {
+    if leave_alone(&params.text_document.uri) {
         return Vec::new();
     }
     let mut options = state.effective_options(&params.text_document.uri, docs);
@@ -863,7 +907,7 @@ fn range_formatting(
     let Some(document) = docs.get(&params.text_document.uri) else {
         return Vec::new();
     };
-    if config_problem(&params.text_document.uri).is_some() {
+    if leave_alone(&params.text_document.uri) {
         return Vec::new();
     }
     let mut options = state.effective_options(&params.text_document.uri, docs);
@@ -890,7 +934,7 @@ fn on_type_formatting(
     let Some(document) = docs.get(uri) else {
         return Vec::new();
     };
-    if config_problem(uri).is_some() {
+    if leave_alone(uri) {
         return Vec::new();
     }
     let mut options = state.effective_options(uri, docs);

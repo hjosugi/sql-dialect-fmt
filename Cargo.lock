@@ -2364,6 +2364,7 @@ dependencies = [
 name = "sql-dialect-fmt-lsp"
 version = "1.29.2"
 dependencies = [
+ "globset",
  "lsp-server",
  "lsp-types",
  "serde",
